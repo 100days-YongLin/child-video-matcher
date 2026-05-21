@@ -35,15 +35,38 @@
         </div>
       </section>
 
+      <section class="child-focus" aria-label="儿童片段筛选">
+        <div class="child-picker">
+          <div>
+            <p class="eyebrow">Child Review</p>
+            <h2>选择一个儿童查看专属片段</h2>
+          </div>
+          <select id="childFilter" aria-label="选择匿名儿童"></select>
+        </div>
+        <div class="child-summary" id="childSummary">
+          <div>
+            <span>当前儿童</span>
+            <strong id="childSummaryName">全部儿童</strong>
+          </div>
+          <div>
+            <span>片段数</span>
+            <strong id="childSummaryMoments">15</strong>
+          </div>
+          <div>
+            <span>代表行为</span>
+            <strong id="childSummaryBehaviors">-</strong>
+          </div>
+          <p id="childSummaryText">
+            选择某个匿名儿童后，下方只展示该儿童的候选片段，并保留每段的社会行为解释与原始 Track 追溯。
+          </p>
+        </div>
+      </section>
+
       <section class="workspace">
         <aside class="filters" aria-label="筛选条件">
           <label class="field">
             <span>视频</span>
             <select id="videoFilter"></select>
-          </label>
-          <label class="field">
-            <span>匿名儿童</span>
-            <select id="childFilter"></select>
           </label>
           <label class="field">
             <span>发展维度</span>

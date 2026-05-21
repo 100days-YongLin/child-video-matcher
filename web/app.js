@@ -194,6 +194,49 @@ function filteredMoments() {
   });
 }
 
+function momentsForSelectedChild() {
+  const child = $("childFilter").value;
+  const video = $("videoFilter").value;
+  if (child) {
+    return state.moments.filter((moment) => childKey(moment) === child);
+  }
+  if (video) {
+    return state.moments.filter((moment) => moment.videoName === video);
+  }
+  return state.moments;
+}
+
+function summarizeBehaviors(rows) {
+  const counts = new Map();
+  rows.forEach((moment) => {
+    counts.set(moment.socialBehavior, (counts.get(moment.socialBehavior) || 0) + 1);
+  });
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
+    .slice(0, 3)
+    .map(([name, count]) => `${name} ${count}`)
+    .join(" / ") || "-";
+}
+
+function renderChildSummary() {
+  const child = $("childFilter").value;
+  const rows = momentsForSelectedChild();
+  const selected = child ? rows[0] : null;
+  const filteredCount = filteredMoments().length;
+  const behaviorText = summarizeBehaviors(rows);
+
+  $("childSummaryName").textContent = selected
+    ? `${selected.personClusterId} · ${selected.videoLabel}`
+    : $("videoFilter").value
+      ? `当前视频全部儿童`
+      : "全部儿童";
+  $("childSummaryMoments").textContent = child ? rows.length : filteredCount;
+  $("childSummaryBehaviors").textContent = behaviorText;
+  $("childSummaryText").textContent = selected
+    ? `已筛选 ${selected.personClusterId} 的专属片段。该匿名儿童由原始 Track ${selected.sourceTrackIds || selected.trackId} 合并而来；下方每张卡片给出一个候选社会行为，并用文字解释为什么这段适合作为观察素材。`
+    : "选择某个匿名儿童后，下方只展示该儿童的候选片段，并保留每段的社会行为解释与原始 Track 追溯。";
+}
+
 function updateMetrics() {
   const videos = new Set(state.moments.map((moment) => moment.videoName));
   const topScore = Math.max(0, ...state.moments.map((moment) => moment.score));
@@ -210,6 +253,7 @@ function updateMetrics() {
 function renderMoments() {
   const grid = $("momentGrid");
   const rows = filteredMoments();
+  renderChildSummary();
   $("scoreValue").textContent = Number($("scoreFilter").value).toFixed(2);
   $("resultCount").textContent = `${rows.length} 条结果`;
 
