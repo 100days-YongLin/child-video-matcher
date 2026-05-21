@@ -164,6 +164,59 @@ def summarize_identity(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def enrich_moments_from_tracks(moments: list[dict[str, str]], track_identity: list[dict[str, str]]) -> list[dict[str, Any]]:
+    by_track: dict[tuple[str, str], dict[str, str]] = {}
+    for row in track_identity:
+        by_track[(basename(row.get("video", "") or row.get("video_name", "")), row.get("person_cluster_id", ""))] = row
+        if row.get("video_name"):
+            by_track[(row.get("video_name", ""), row.get("person_cluster_id", ""))] = row
+
+    enriched: list[dict[str, Any]] = []
+    for moment in moments:
+        key = (basename(moment.get("video", "")), moment.get("person_cluster_id", ""))
+        identity = by_track.get(key)
+        updated = dict(moment)
+        if not identity:
+            updated.update(
+                {
+                    "identity_candidate": "",
+                    "identity_class": "",
+                    "identity_confidence": "low",
+                    "identity_score": "",
+                    "identity_evidence": "No track-level identity result; keep anonymous for parent-facing use.",
+                    "identity_method": "track_multi_crop_reid",
+                }
+            )
+        elif identity.get("confidence") == "high" and identity.get("child_name"):
+            updated.update(
+                {
+                    "identity_candidate": identity.get("child_name", ""),
+                    "identity_class": identity.get("class_name", ""),
+                    "identity_confidence": "high",
+                    "identity_score": identity.get("score", ""),
+                    "identity_evidence": identity.get("evidence", ""),
+                    "identity_method": identity.get("method", "track_multi_crop_reid"),
+                }
+            )
+        else:
+            candidate = identity.get("candidate_child_name", "")
+            updated.update(
+                {
+                    "identity_candidate": "",
+                    "identity_class": "",
+                    "identity_confidence": identity.get("confidence", "low") or "low",
+                    "identity_score": identity.get("score", ""),
+                    "identity_evidence": (
+                        f"Anonymous for parent-facing use. Candidate={candidate}; "
+                        f"{identity.get('evidence', '')}"
+                    ).strip(),
+                    "identity_method": identity.get("method", "track_multi_crop_reid"),
+                }
+            )
+        enriched.append(updated)
+    return enriched
+
+
 def enrich_moments(moments: list[dict[str, str]], visual_matches: list[dict[str, str]]) -> list[dict[str, Any]]:
     matches_by_video: dict[str, list[dict[str, str]]] = defaultdict(list)
     for row in visual_matches:
@@ -201,9 +254,10 @@ def enrich_moments(moments: list[dict[str, str]], visual_matches: list[dict[str,
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Attach roster-name candidates to moment rows from target-box visual ReID matches.")
+    parser = argparse.ArgumentParser(description="Attach roster-name candidates to moment rows.")
     parser.add_argument("--moments", required=True, type=Path)
-    parser.add_argument("--visual-matches", required=True, type=Path)
+    parser.add_argument("--visual-matches", type=Path)
+    parser.add_argument("--track-identity", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     return parser.parse_args()
 
@@ -211,8 +265,14 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     moments = read_csv(args.moments)
-    visual_matches = read_csv(args.visual_matches)
-    enriched = enrich_moments(moments, visual_matches)
+    if args.track_identity:
+        track_identity = read_csv(args.track_identity)
+        enriched = enrich_moments_from_tracks(moments, track_identity)
+    elif args.visual_matches:
+        visual_matches = read_csv(args.visual_matches)
+        enriched = enrich_moments(moments, visual_matches)
+    else:
+        raise SystemExit("Provide either --track-identity or --visual-matches")
     fields = list(moments[0].keys()) if moments else []
     for field in [
         "identity_candidate",

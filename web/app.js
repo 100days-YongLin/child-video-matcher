@@ -39,12 +39,7 @@ function childFromKey(key) {
 }
 
 function loadAssignments() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(assignmentStorageKey) || "{}");
-    state.assignments = parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    state.assignments = {};
-  }
+  state.assignments = {};
 }
 
 function saveAssignments() {
@@ -128,15 +123,16 @@ function normalizeMoment(row, index) {
 }
 
 async function loadData() {
-  const [csvResponse, rosterResponse, summaryResponse] = await Promise.all([
-    fetch("/outputs/moments.csv"),
+  const preferredCsv = await fetch("/outputs/moments_identity_propagated.csv").catch(() => null);
+  const [fallbackCsv, rosterResponse, summaryResponse] = await Promise.all([
+    preferredCsv && preferredCsv.ok ? Promise.resolve(preferredCsv) : fetch("/outputs/moments.csv"),
     fetch("/outputs/roster.csv").catch(() => null),
     fetch("/outputs/summary.json").catch(() => null),
   ]);
-  if (!csvResponse.ok) {
+  if (!fallbackCsv.ok) {
     throw new Error("没有找到 outputs/moments.csv，请先运行分析脚本。");
   }
-  const csvText = await csvResponse.text();
+  const csvText = await fallbackCsv.text();
   state.moments = parseCsv(csvText).map(normalizeMoment);
   if (rosterResponse && rosterResponse.ok) {
     const rosterText = await rosterResponse.text();
@@ -176,14 +172,12 @@ function populateFilters() {
 }
 
 function childKey(moment) {
-  const assigned = state.assignments[moment.id];
-  if (assigned) return assigned;
-  if (!moment.identityCandidate || moment.identityConfidence === "low") return "";
+  if (!moment.identityCandidate || moment.identityConfidence !== "high") return "";
   return rosterKey(moment.identityClass, moment.identityCandidate);
 }
 
 function autoChildKey(moment) {
-  if (!moment.identityCandidate || moment.identityConfidence === "low") return "";
+  if (!moment.identityCandidate || moment.identityConfidence !== "high") return "";
   return rosterKey(moment.identityClass, moment.identityCandidate);
 }
 
@@ -192,22 +186,15 @@ function isManuallyAssigned(moment) {
 }
 
 function identityLabel(moment) {
-  const assignedChild = childFromKey(state.assignments[moment.id]);
-  if (assignedChild) return `已确认 ${assignedChild.name}`;
-  if (!moment.identityCandidate || moment.identityConfidence === "low") return "";
-  const level = moment.identityConfidence === "high" ? "高" : "中";
-  return `疑似 ${moment.identityCandidate}(${level})`;
+  if (!moment.identityCandidate || moment.identityConfidence !== "high") return "";
+  return `${moment.identityCandidate}(高置信)`;
 }
 
 function identityEvidenceText(moment) {
-  const assignedChild = childFromKey(state.assignments[moment.id]);
-  if (assignedChild) {
-    return `本机人工确认：${assignedChild.name} · ${assignedChild.className}。`;
-  }
   if (autoChildKey(moment)) {
     return moment.identityEvidence || "自动 ReID 给出了候选身份，仍需人工复核。";
   }
-  return "暂无可靠自动身份；可在硬做模式下由老师确认一次，作为当天衣服/身体锚点。";
+  return moment.identityEvidence || "暂无达到家长端阈值的自动身份；该片段保持匿名。";
 }
 
 function childLabel(child) {
@@ -397,10 +384,10 @@ function renderChildSummary() {
   $("childSummaryMoments").textContent = child ? rows.length : filteredCount;
   $("childSummaryBehaviors").textContent = behaviorText;
   $("childSummaryText").textContent = selected
-    ? `已选择 ${rosterChild?.name || selected.identityCandidate}。下方展示该儿童已确认或高置信候选片段；开启硬做模式后，还会混入匿名候选池用于人工锚定。`
+    ? `已选择 ${rosterChild?.name || selected.identityCandidate}。下方只展示轨迹级多帧 ReID 达到 high 阈值的自动片段；调试模式可临时查看匿名候选池。`
     : rosterChild
-      ? `已选择 ${rosterChild.name}。当前没有可靠自动片段；可以打开硬做模式，从匿名候选里找衣服/体型明显对应的片段并手动确认。`
-      : "先选择一个名单儿童，系统会显示该儿童的大头照，并列出与其衣服/身体 ReID 候选关联的精彩片段。";
+      ? `已选择 ${rosterChild.name}。当前没有达到家长端阈值的自动片段，因此不显示姓名片段，避免错推。`
+      : "先选择一个名单儿童，系统会显示该儿童的大头照，并列出全自动高置信身份绑定后的精彩片段。";
   renderChildPreviews();
 }
 
@@ -455,8 +442,8 @@ function renderMoments() {
     desc.textContent = moment.socialDescription || moment.description;
     badge.textContent = moment.score.toFixed(2);
     button.addEventListener("click", () => selectMoment(moment));
-    assignButton.disabled = !selectedRosterChild();
-    assignButton.textContent = isManuallyAssigned(moment) ? "已人工确认" : "确认给当前儿童";
+    assignButton.disabled = true;
+    assignButton.textContent = "全自动模式";
     assignButton.addEventListener("click", () => {
       selectMoment(moment, false);
       assignSelectedMoment();
@@ -508,21 +495,11 @@ function updateAssignmentButtons() {
 }
 
 function assignSelectedMoment() {
-  const rosterChild = selectedRosterChild();
-  if (!rosterChild || !state.selected) return;
-  state.assignments[state.selected.id] = rosterChild.key;
-  saveAssignments();
-  populateChildFilter();
-  $("childFilter").value = rosterChild.key;
-  selectMoment(state.selected, false);
+  return;
 }
 
 function removeSelectedAssignment() {
-  if (!state.selected || !state.assignments[state.selected.id]) return;
-  delete state.assignments[state.selected.id];
-  saveAssignments();
-  populateChildFilter();
-  selectMoment(state.selected, false);
+  return;
 }
 
 function formatTime(seconds) {
