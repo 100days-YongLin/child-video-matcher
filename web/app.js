@@ -5,6 +5,8 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+const emptyPortrait =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Crect width='200' height='200' fill='%23e8ecef'/%3E%3C/svg%3E";
 
 function basename(path) {
   return String(path || "").split(/[\\/]/).filter(Boolean).pop() || "";
@@ -17,6 +19,11 @@ function stripExtension(name) {
 function assetUrl(path, folder) {
   const name = basename(path);
   return name ? `/outputs/${folder}/${encodeURIComponent(name)}` : "";
+}
+
+function rosterFaceUrl(className, childName) {
+  if (!className || !childName) return "";
+  return `/outputs/roster_faces/${encodeURIComponent(`${className}-${childName}.jpg`)}`;
 }
 
 function parseCsv(text) {
@@ -91,6 +98,7 @@ function normalizeMoment(row, index) {
     identityScore: Number(row.identity_score || 0),
     identityEvidence: row.identity_evidence || "",
     identityMethod: row.identity_method || "",
+    rosterFaceUrl: rosterFaceUrl(row.identity_class || "", identityCandidate),
   };
 }
 
@@ -133,7 +141,8 @@ function populateFilters() {
 }
 
 function childKey(moment) {
-  return `${moment.videoName}::${moment.personClusterId}`;
+  if (!moment.identityCandidate || moment.identityConfidence === "low") return "";
+  return `${moment.identityClass}::${moment.identityCandidate}`;
 }
 
 function identityLabel(moment) {
@@ -142,34 +151,38 @@ function identityLabel(moment) {
   return `疑似 ${moment.identityCandidate}(${level})`;
 }
 
-function childLabel(moment, selectedVideo) {
-  const identity = identityLabel(moment);
-  const child = identity ? `${identity} / ${moment.personClusterId}` : moment.personClusterId;
-  return selectedVideo ? child : `${child} · ${moment.videoLabel}`;
+function childLabel(child) {
+  return `${child.name} · ${child.className} · ${child.count} 个片段`;
 }
 
 function populateChildFilter() {
   const selectedVideo = $("videoFilter").value;
   const previous = $("childFilter").value;
-  const children = [];
-  const seen = new Set();
+  const childrenByKey = new Map();
 
   state.moments.forEach((moment) => {
     if (selectedVideo && moment.videoName !== selectedVideo) return;
     const key = childKey(moment);
-    if (seen.has(key)) return;
-    seen.add(key);
-    children.push({
+    if (!key) return;
+    const child = childrenByKey.get(key) || {
       key,
-      label: childLabel(moment, selectedVideo),
-      sort: `${moment.videoName}-${moment.personClusterId}`,
-    });
+      name: moment.identityCandidate,
+      className: moment.identityClass,
+      faceUrl: moment.rosterFaceUrl,
+      count: 0,
+      bestScore: 0,
+    };
+    child.count += 1;
+    child.bestScore = Math.max(child.bestScore, moment.score);
+    childrenByKey.set(key, child);
   });
 
-  children.sort((a, b) => a.sort.localeCompare(b.sort, "zh-CN"));
+  const children = [...childrenByKey.values()].sort((a, b) =>
+    a.name.localeCompare(b.name, "zh-CN") || a.className.localeCompare(b.className, "zh-CN")
+  );
   $("childFilter").innerHTML = [
-    '<option value="">全部儿童</option>',
-    ...children.map((child) => `<option value="${child.key}">${child.label}</option>`),
+    '<option value="">请选择儿童</option>',
+    ...children.map((child) => `<option value="${child.key}">${childLabel(child)}</option>`),
   ].join("");
 
   if (children.some((child) => child.key === previous)) {
@@ -180,17 +193,24 @@ function populateChildFilter() {
 
 function childPreviewRows() {
   const selectedVideo = $("videoFilter").value;
+  const selectedChild = $("childFilter").value;
+  if (selectedChild) {
+    return state.moments
+      .filter((moment) => childKey(moment) === selectedChild)
+      .sort((a, b) => b.score - a.score);
+  }
   const bestByChild = new Map();
   state.moments.forEach((moment) => {
     if (selectedVideo && moment.videoName !== selectedVideo) return;
     const key = childKey(moment);
+    if (!key) return;
     const previous = bestByChild.get(key);
     if (!previous || moment.score > previous.score) {
       bestByChild.set(key, moment);
     }
   });
   return [...bestByChild.values()].sort((a, b) =>
-    `${a.videoName}-${a.personClusterId}`.localeCompare(`${b.videoName}-${b.personClusterId}`, "zh-CN")
+    `${a.identityCandidate}-${a.identityClass}`.localeCompare(`${b.identityCandidate}-${b.identityClass}`, "zh-CN")
   );
 }
 
@@ -202,14 +222,15 @@ function renderChildPreviews() {
   container.innerHTML = "";
 
   rows.forEach((moment) => {
+    const isChildPicker = !selected;
     const button = document.createElement("button");
     button.type = "button";
     button.className = "child-preview";
     button.setAttribute("aria-pressed", String(childKey(moment) === selected));
     button.innerHTML = `
-      <img src="${moment.thumbnailUrl}" alt="${moment.personClusterId} 快照" />
-      <strong>${identityLabel(moment) || moment.personClusterId}</strong>
-      <span>${moment.socialBehavior} · ${moment.score.toFixed(2)}</span>
+      <img src="${isChildPicker ? moment.rosterFaceUrl : moment.thumbnailUrl}" alt="${moment.identityCandidate || moment.personClusterId} 预览" />
+      <strong>${isChildPicker ? moment.identityCandidate : moment.socialBehavior}</strong>
+      <span>${isChildPicker ? `${moment.identityClass} · ${moment.score.toFixed(2)}` : `${formatTime(moment.startSec)} · ${moment.personClusterId}`}</span>
     `;
     button.addEventListener("click", () => {
       $("childFilter").value = childKey(moment);
@@ -292,17 +313,29 @@ function renderChildSummary() {
   const selected = child ? rows[0] : null;
   const filteredCount = filteredMoments().length;
   const behaviorText = summarizeBehaviors(rows);
+  const portrait = $("childPortraitImage");
+  const portraitName = $("childPortraitName");
+
+  if (selected) {
+    portrait.src = selected.rosterFaceUrl;
+    portrait.alt = `${selected.identityCandidate} 大头照`;
+    portraitName.textContent = `${selected.identityCandidate} · ${selected.identityClass}`;
+  } else {
+    portrait.src = emptyPortrait;
+    portrait.alt = "请选择儿童";
+    portraitName.textContent = "请选择儿童";
+  }
 
   $("childSummaryName").textContent = selected
-    ? `${identityLabel(selected) || selected.personClusterId} · ${selected.videoLabel}`
+    ? `${selected.identityCandidate} · ${selected.identityClass}`
     : $("videoFilter").value
       ? `当前视频全部儿童`
-      : "全部儿童";
+      : "请选择儿童";
   $("childSummaryMoments").textContent = child ? rows.length : filteredCount;
   $("childSummaryBehaviors").textContent = behaviorText;
   $("childSummaryText").textContent = selected
-    ? `已筛选 ${selected.personClusterId} 的专属片段。${selected.identityCandidate ? `${identityLabel(selected)}，${selected.identityEvidence}。` : "当前没有可靠姓名候选。"} 该匿名儿童由原始 Track ${selected.sourceTrackIds || selected.trackId} 合并而来；下方每张卡片给出一个候选社会行为，并用文字解释为什么这段适合作为观察素材。`
-    : "选择某个匿名儿童后，下方只展示该儿童的候选片段，并保留每段的社会行为解释与原始 Track 追溯。";
+    ? `已选择 ${selected.identityCandidate}。下方展示该儿童的候选片段；每段会保留疑似匹配证据、匿名轨迹和社会行为解释，便于老师复核。`
+    : "先选择一个名单儿童，系统会显示该儿童的大头照，并列出与其衣服/身体 ReID 候选关联的精彩片段。";
   renderChildPreviews();
 }
 
