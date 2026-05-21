@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+
+# Raw/private childcare video data
+监控视频/
+
+# Generated analysis artifacts
+outputs/
+
+# Downloaded model weights
+*.pt
+*.onnx

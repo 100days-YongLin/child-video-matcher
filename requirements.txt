@@ -1,0 +1,5 @@
+opencv-python>=4.11
+numpy>=2.0
+ultralytics>=8.4
+imageio-ffmpeg>=0.6
+lap>=0.5.12
