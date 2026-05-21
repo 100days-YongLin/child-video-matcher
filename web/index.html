@@ -67,6 +67,13 @@
             选择某个匿名儿童后，下方只展示该儿童的候选片段，并保留每段的社会行为解释与原始 Track 追溯。
           </p>
         </div>
+        <div class="hard-mode">
+          <label>
+            <input id="candidatePoolToggle" type="checkbox" />
+            <span>硬做模式：选择儿童后同时显示未确认候选池</span>
+          </label>
+          <button id="clearAssignmentsButton" type="button">清空本机确认</button>
+        </div>
         <div class="child-preview-strip" id="childPreviewStrip" aria-label="儿童快照预览"></div>
       </section>
 
@@ -134,6 +141,10 @@
             <div><dt>社会行为</dt><dd id="detailBehavior">-</dd></div>
             <div><dt>评分</dt><dd id="detailScore">-</dd></div>
           </dl>
+          <div class="assignment-actions">
+            <button id="assignSelectedButton" type="button">确认归到当前儿童</button>
+            <button id="removeAssignmentButton" type="button">取消本机确认</button>
+          </div>
         </div>
       </section>
     </main>
@@ -149,12 +160,14 @@
             <h3></h3>
             <span class="tag"></span>
           </div>
+          <p class="identity-line"></p>
           <p class="time"></p>
           <p class="desc"></p>
+          <button class="assign-card-button" type="button">确认给当前儿童</button>
         </div>
       </article>
     </template>
 
-    <script src="./app.js?v=roster-child-20260521"></script>
+    <script src="./app.js?v=human-anchor-20260521"></script>
   </body>
 </html>

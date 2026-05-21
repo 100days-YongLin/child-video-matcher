@@ -3,9 +3,11 @@ const state = {
   roster: [],
   summary: null,
   selected: null,
+  assignments: {},
 };
 
 const $ = (id) => document.getElementById(id);
+const assignmentStorageKey = "pictale-child-review-assignments-v1";
 const emptyPortrait =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Crect width='200' height='200' fill='%23e8ecef'/%3E%3C/svg%3E";
 
@@ -29,6 +31,24 @@ function rosterFaceUrl(className, childName) {
 
 function rosterKey(className, childName) {
   return `${className}::${childName}`;
+}
+
+function childFromKey(key) {
+  if (!key) return null;
+  return state.roster.find((child) => child.key === key) || null;
+}
+
+function loadAssignments() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(assignmentStorageKey) || "{}");
+    state.assignments = parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    state.assignments = {};
+  }
+}
+
+function saveAssignments() {
+  localStorage.setItem(assignmentStorageKey, JSON.stringify(state.assignments));
 }
 
 function parseCsv(text) {
@@ -156,14 +176,38 @@ function populateFilters() {
 }
 
 function childKey(moment) {
+  const assigned = state.assignments[moment.id];
+  if (assigned) return assigned;
   if (!moment.identityCandidate || moment.identityConfidence === "low") return "";
   return rosterKey(moment.identityClass, moment.identityCandidate);
 }
 
+function autoChildKey(moment) {
+  if (!moment.identityCandidate || moment.identityConfidence === "low") return "";
+  return rosterKey(moment.identityClass, moment.identityCandidate);
+}
+
+function isManuallyAssigned(moment) {
+  return Boolean(state.assignments[moment.id]);
+}
+
 function identityLabel(moment) {
+  const assignedChild = childFromKey(state.assignments[moment.id]);
+  if (assignedChild) return `已确认 ${assignedChild.name}`;
   if (!moment.identityCandidate || moment.identityConfidence === "low") return "";
   const level = moment.identityConfidence === "high" ? "高" : "中";
   return `疑似 ${moment.identityCandidate}(${level})`;
+}
+
+function identityEvidenceText(moment) {
+  const assignedChild = childFromKey(state.assignments[moment.id]);
+  if (assignedChild) {
+    return `本机人工确认：${assignedChild.name} · ${assignedChild.className}。`;
+  }
+  if (autoChildKey(moment)) {
+    return moment.identityEvidence || "自动 ReID 给出了候选身份，仍需人工复核。";
+  }
+  return "暂无可靠自动身份；可在硬做模式下由老师确认一次，作为当天衣服/身体锚点。";
 }
 
 function childLabel(child) {
@@ -269,10 +313,13 @@ function filteredMoments() {
   const minScore = Number($("scoreFilter").value);
   const trackSearch = $("trackSearch").value.trim();
   const sort = $("sortSelect").value;
+  const showCandidatePool = Boolean(child && $("candidatePoolToggle")?.checked);
 
   const rows = state.moments.filter((moment) => {
     if (video && moment.videoName !== video) return false;
-    if (child && childKey(moment) !== child) return false;
+    if (child && childKey(moment) !== child) {
+      if (!showCandidatePool || childKey(moment)) return false;
+    }
     if (dimension && moment.primaryDimensionName !== dimension) return false;
     if (behavior && moment.socialBehavior !== behavior) return false;
     if (moment.score < minScore) return false;
@@ -340,19 +387,19 @@ function renderChildSummary() {
     portraitName.textContent = "请选择儿童";
   }
 
-  $("childSummaryName").textContent = selected
-    ? `${selected.identityCandidate} · ${selected.identityClass}`
-    : rosterChild
-      ? `${rosterChild.name} · ${rosterChild.className}`
-    : $("videoFilter").value
-      ? `当前视频全部儿童`
-      : "请选择儿童";
+  $("childSummaryName").textContent = rosterChild
+    ? `${rosterChild.name} · ${rosterChild.className}`
+    : selected
+      ? identityLabel(selected) || selected.personClusterId
+      : $("videoFilter").value
+        ? `当前视频全部儿童`
+        : "请选择儿童";
   $("childSummaryMoments").textContent = child ? rows.length : filteredCount;
   $("childSummaryBehaviors").textContent = behaviorText;
   $("childSummaryText").textContent = selected
-    ? `已选择 ${selected.identityCandidate}。下方展示该儿童的候选片段；每段会保留疑似匹配证据、匿名轨迹和社会行为解释，便于老师复核。`
+    ? `已选择 ${rosterChild?.name || selected.identityCandidate}。下方展示该儿童已确认或高置信候选片段；开启硬做模式后，还会混入匿名候选池用于人工锚定。`
     : rosterChild
-      ? `已选择 ${rosterChild.name}。当前目标框级 ReID 没有达到可靠阈值的片段，因此不展示疑似片段，避免错认。`
+      ? `已选择 ${rosterChild.name}。当前没有可靠自动片段；可以打开硬做模式，从匿名候选里找衣服/体型明显对应的片段并手动确认。`
       : "先选择一个名单儿童，系统会显示该儿童的大头照，并列出与其衣服/身体 ReID 候选关联的精彩片段。";
   renderChildPreviews();
 }
@@ -393,18 +440,27 @@ function renderMoments() {
     const img = node.querySelector("img");
     const title = node.querySelector("h3");
     const tag = node.querySelector(".tag");
+    const identity = node.querySelector(".identity-line");
     const time = node.querySelector(".time");
     const desc = node.querySelector(".desc");
     const badge = node.querySelector(".score-badge");
+    const assignButton = node.querySelector(".assign-card-button");
 
     img.src = moment.thumbnailUrl;
     img.alt = `${moment.videoLabel} Track ${moment.trackId} 缩略图`;
     title.textContent = identityLabel(moment) || `${moment.personClusterId}`;
     tag.textContent = moment.socialBehavior;
+    identity.textContent = identityEvidenceText(moment);
     time.textContent = `${formatTime(moment.startSec)} - ${formatTime(moment.endSec)} · ${moment.durationSec.toFixed(1)}s`;
-    desc.textContent = [moment.identityEvidence, moment.socialDescription || moment.description].filter(Boolean).join("；");
+    desc.textContent = moment.socialDescription || moment.description;
     badge.textContent = moment.score.toFixed(2);
     button.addEventListener("click", () => selectMoment(moment));
+    assignButton.disabled = !selectedRosterChild();
+    assignButton.textContent = isManuallyAssigned(moment) ? "已人工确认" : "确认给当前儿童";
+    assignButton.addEventListener("click", () => {
+      selectMoment(moment, false);
+      assignSelectedMoment();
+    });
     card.dataset.selected = state.selected?.id === moment.id ? "true" : "false";
     grid.appendChild(node);
   });
@@ -413,10 +469,10 @@ function renderMoments() {
 function selectMoment(moment, shouldScroll = true) {
   state.selected = moment;
   $("detailTitle").textContent = `${identityLabel(moment) || moment.personClusterId} · ${moment.socialBehavior}`;
-  $("detailDescription").textContent = [moment.identityEvidence, moment.socialDescription || moment.description || moment.notes || ""].filter(Boolean).join("；");
+  $("detailDescription").textContent = [identityEvidenceText(moment), moment.socialDescription || moment.description || moment.notes || ""].filter(Boolean).join("；");
   $("detailVideoName").textContent = moment.videoName;
   $("detailTime").textContent = `${formatTime(moment.startSec)} - ${formatTime(moment.endSec)}`;
-  $("detailTrack").textContent = moment.identityCandidate
+  $("detailTrack").textContent = childKey(moment)
     ? `${identityLabel(moment)} / 匿名 ${moment.personClusterId}`
     : `匿名儿童 ${moment.personClusterId}`;
   $("detailSources").textContent = moment.sourceTrackIds || `Track ${moment.trackId}`;
@@ -437,10 +493,36 @@ function selectMoment(moment, shouldScroll = true) {
     image.src = moment.thumbnailUrl;
     image.style.display = "block";
   }
+  updateAssignmentButtons();
   renderMoments();
   if (shouldScroll) {
     $("detailPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
+}
+
+function updateAssignmentButtons() {
+  const rosterChild = selectedRosterChild();
+  const hasSelection = Boolean(state.selected);
+  $("assignSelectedButton").disabled = !rosterChild || !hasSelection;
+  $("removeAssignmentButton").disabled = !hasSelection || !state.assignments[state.selected.id];
+}
+
+function assignSelectedMoment() {
+  const rosterChild = selectedRosterChild();
+  if (!rosterChild || !state.selected) return;
+  state.assignments[state.selected.id] = rosterChild.key;
+  saveAssignments();
+  populateChildFilter();
+  $("childFilter").value = rosterChild.key;
+  selectMoment(state.selected, false);
+}
+
+function removeSelectedAssignment() {
+  if (!state.selected || !state.assignments[state.selected.id]) return;
+  delete state.assignments[state.selected.id];
+  saveAssignments();
+  populateChildFilter();
+  selectMoment(state.selected, false);
 }
 
 function formatTime(seconds) {
@@ -457,6 +539,16 @@ function bindControls() {
   });
 
   $("childFilter").addEventListener("change", selectFirstFilteredMoment);
+  $("candidatePoolToggle").addEventListener("change", selectFirstFilteredMoment);
+  $("assignSelectedButton").addEventListener("click", assignSelectedMoment);
+  $("removeAssignmentButton").addEventListener("click", removeSelectedAssignment);
+  $("clearAssignmentsButton").addEventListener("click", () => {
+    state.assignments = {};
+    saveAssignments();
+    populateChildFilter();
+    renderMoments();
+    updateAssignmentButtons();
+  });
 
   ["dimensionFilter", "behaviorFilter", "scoreFilter", "trackSearch", "sortSelect"].forEach((id) => {
     $(id).addEventListener("input", renderMoments);
@@ -466,6 +558,7 @@ function bindControls() {
 
 async function init() {
   try {
+    loadAssignments();
     await loadData();
     populateFilters();
     updateMetrics();
