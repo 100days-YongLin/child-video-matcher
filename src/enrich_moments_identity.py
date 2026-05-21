@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
+import math
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,46 @@ def write_csv(path: Path, rows: list[dict[str, Any]], fields: list[str]) -> None
             writer.writerow({field: row.get(field, "") for field in fields})
 
 
+def parse_bbox(value: str) -> list[float] | None:
+    try:
+        parsed = ast.literal_eval(value)
+    except (ValueError, SyntaxError):
+        return None
+    if not isinstance(parsed, list) or len(parsed) != 4:
+        return None
+    return [float(v) for v in parsed]
+
+
+def bbox_iou(a: list[float], b: list[float]) -> float:
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
+    inter = iw * ih
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    denom = area_a + area_b - inter
+    return inter / denom if denom > 0 else 0.0
+
+
+def bbox_center_distance_ratio(a: list[float], b: list[float]) -> float:
+    acx, acy = (a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0
+    bcx, bcy = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
+    diag = math.hypot(a[2] - a[0], a[3] - a[1])
+    return math.hypot(acx - bcx, acy - bcy) / max(1.0, diag)
+
+
+def target_match_quality(target_bbox: list[float], match_bbox: list[float]) -> float:
+    iou = bbox_iou(target_bbox, match_bbox)
+    distance_ratio = bbox_center_distance_ratio(target_bbox, match_bbox)
+    if iou >= 0.2:
+        return iou
+    if distance_ratio <= 0.35:
+        return max(0.05, 0.2 - distance_ratio * 0.35)
+    return 0.0
+
+
 def level_weight(level: str) -> float:
     if level == "high":
         return 3.0
@@ -33,18 +75,22 @@ def level_weight(level: str) -> float:
     return 0.12
 
 
-def summarize_identity(rows: list[dict[str, str]]) -> dict[str, Any]:
-    if not rows:
-        return {
-            "identity_candidate": "",
-            "identity_class": "",
-            "identity_confidence": "",
-            "identity_score": "",
-            "identity_evidence": "未在该片段时间窗内找到可用身份候选",
-            "identity_method": "time_window_body_reid",
-        }
+def empty_identity(message: str) -> dict[str, Any]:
+    return {
+        "identity_candidate": "",
+        "identity_class": "",
+        "identity_confidence": "",
+        "identity_score": "",
+        "identity_evidence": message,
+        "identity_method": "target_box_body_reid",
+    }
 
-    grouped: dict[str, list[dict[str, str]]] = defaultdict(list)
+
+def summarize_identity(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    if not rows:
+        return empty_identity("No target-box identity candidate found; keep anonymous.")
+
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         grouped[row.get("best_child", "")].append(row)
 
@@ -54,41 +100,45 @@ def summarize_identity(rows: list[dict[str, str]]) -> dict[str, Any]:
             continue
         similarities = [float(item.get("best_similarity") or 0.0) for item in items]
         margins = [float(item.get("best_margin") or 0.0) for item in items]
-        weighted_hits = sum(level_weight(item.get("confidence_level", "")) for item in items)
+        target_qualities = [float(item.get("_target_quality") or 0.0) for item in items]
+        weighted_hits = sum(
+            level_weight(item.get("confidence_level", "")) * float(item.get("_target_quality") or 0.0)
+            for item in items
+        )
         medium_hits = sum(1 for item in items if item.get("confidence_level") == "medium")
         high_hits = sum(1 for item in items if item.get("confidence_level") == "high")
-        score = weighted_hits + (sum(similarities) / max(1, len(similarities))) + (sum(margins) * 2.0)
-        best = max(items, key=lambda item: float(item.get("best_similarity") or 0.0))
+        best = max(items, key=lambda item: (float(item.get("best_similarity") or 0.0), float(item.get("_target_quality") or 0.0)))
+        score = weighted_hits + max(target_qualities) + (sum(similarities) / max(1, len(similarities))) + (sum(margins) * 2.0)
         summaries.append(
             {
                 "child": child,
                 "class_name": best.get("best_class", ""),
                 "score": score,
-                "hits": len(items),
                 "medium_hits": medium_hits,
                 "high_hits": high_hits,
                 "mean_similarity": sum(similarities) / max(1, len(similarities)),
                 "best_similarity": float(best.get("best_similarity") or 0.0),
                 "best_margin": float(best.get("best_margin") or 0.0),
+                "best_target_quality": float(best.get("_target_quality") or 0.0),
             }
         )
 
     if not summaries:
-        return {
-            "identity_candidate": "",
-            "identity_class": "",
-            "identity_confidence": "",
-            "identity_score": "",
-            "identity_evidence": "该片段只有低质量身份候选，保留匿名",
-            "identity_method": "time_window_body_reid",
-        }
+        return empty_identity("Only weak target-box identity candidates found; keep anonymous.")
 
     summaries.sort(key=lambda item: (item["score"], item["high_hits"], item["medium_hits"], item["best_similarity"]), reverse=True)
     best = summaries[0]
     confidence = "low"
-    if best["high_hits"] >= 1 or (best["medium_hits"] >= 3 and best["best_similarity"] >= 0.64):
+    if (
+        best["high_hits"] >= 2
+        and best["best_similarity"] >= 0.70
+        and best["best_margin"] >= 0.05
+        and best["best_target_quality"] >= 0.30
+    ):
         confidence = "high"
-    elif best["medium_hits"] >= 1 or best["best_similarity"] >= 0.66:
+    elif (
+        (best["high_hits"] >= 1 and best["medium_hits"] >= 1) or best["medium_hits"] >= 3
+    ) and best["best_similarity"] >= 0.68 and best["best_margin"] >= 0.045 and best["best_target_quality"] >= 0.25:
         confidence = "medium"
 
     if confidence == "low":
@@ -104,11 +154,13 @@ def summarize_identity(rows: list[dict[str, str]]) -> dict[str, Any]:
         "identity_confidence": confidence,
         "identity_score": round(float(best["score"]), 4),
         "identity_evidence": (
-            f"时间窗衣服/身体ReID：{best['child']}，"
-            f"高置信{best['high_hits']}次，中置信{best['medium_hits']}次，"
-            f"最佳相似度{best['best_similarity']:.3f}，margin {best['best_margin']:.3f}"
+            f"Target-box body ReID: {best['child']}; "
+            f"high={best['high_hits']}, medium={best['medium_hits']}, "
+            f"best_similarity={best['best_similarity']:.3f}, "
+            f"margin={best['best_margin']:.3f}, "
+            f"box_match={best['best_target_quality']:.3f}."
         ),
-        "identity_method": "time_window_body_reid",
+        "identity_method": "target_box_body_reid",
     }
 
 
@@ -124,17 +176,24 @@ def enrich_moments(moments: list[dict[str, str]], visual_matches: list[dict[str,
         video_key = basename(moment.get("video", ""))
         start = float(moment.get("start_sec") or 0.0)
         end = float(moment.get("end_sec") or 0.0)
-        candidates = [
-            row
-            for row in matches_by_video.get(video_key, [])
-            if start <= float(row.get("time_sec") or 0.0) <= end and row.get("confidence_level") in {"high", "medium"}
-        ]
-        if not candidates:
-            candidates = [
-                row
-                for row in matches_by_video.get(video_key, [])
-                if start <= float(row.get("time_sec") or 0.0) <= end
-            ]
+        target_time = float(moment.get("target_time_sec") or ((start + end) / 2.0))
+        target_bbox = parse_bbox(moment.get("target_bbox", ""))
+        candidates: list[dict[str, Any]] = []
+        if target_bbox is not None:
+            for row in matches_by_video.get(video_key, []):
+                if abs(float(row.get("time_sec") or 0.0) - target_time) > 1.25:
+                    continue
+                match_bbox = parse_bbox(row.get("bbox", ""))
+                if match_bbox is None:
+                    continue
+                quality = target_match_quality(target_bbox, match_bbox)
+                if quality <= 0:
+                    continue
+                candidate = dict(row)
+                candidate["_target_quality"] = quality
+                if candidate.get("confidence_level") in {"high", "medium"} or float(candidate.get("best_margin") or 0.0) >= 0.04:
+                    candidates.append(candidate)
+
         updated = dict(moment)
         updated.update(summarize_identity(candidates))
         enriched.append(updated)
@@ -142,7 +201,7 @@ def enrich_moments(moments: list[dict[str, str]], visual_matches: list[dict[str,
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Attach roster-name candidates to moment rows from visual ReID matches.")
+    parser = argparse.ArgumentParser(description="Attach roster-name candidates to moment rows from target-box visual ReID matches.")
     parser.add_argument("--moments", required=True, type=Path)
     parser.add_argument("--visual-matches", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)

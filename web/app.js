@@ -1,5 +1,6 @@
 const state = {
   moments: [],
+  roster: [],
   summary: null,
   selected: null,
 };
@@ -24,6 +25,10 @@ function assetUrl(path, folder) {
 function rosterFaceUrl(className, childName) {
   if (!className || !childName) return "";
   return `/outputs/roster_faces/${encodeURIComponent(`${className}-${childName}.jpg`)}`;
+}
+
+function rosterKey(className, childName) {
+  return `${className}::${childName}`;
 }
 
 function parseCsv(text) {
@@ -103,8 +108,9 @@ function normalizeMoment(row, index) {
 }
 
 async function loadData() {
-  const [csvResponse, summaryResponse] = await Promise.all([
+  const [csvResponse, rosterResponse, summaryResponse] = await Promise.all([
     fetch("/outputs/moments.csv"),
+    fetch("/outputs/roster.csv").catch(() => null),
     fetch("/outputs/summary.json").catch(() => null),
   ]);
   if (!csvResponse.ok) {
@@ -112,6 +118,15 @@ async function loadData() {
   }
   const csvText = await csvResponse.text();
   state.moments = parseCsv(csvText).map(normalizeMoment);
+  if (rosterResponse && rosterResponse.ok) {
+    const rosterText = await rosterResponse.text();
+    state.roster = parseCsv(rosterText).map((row) => ({
+      key: rosterKey(row.class_name, row.child_name),
+      className: row.class_name,
+      name: row.child_name,
+      faceUrl: assetUrl(row.face_path, "roster_faces"),
+    }));
+  }
   if (summaryResponse && summaryResponse.ok) {
     state.summary = await summaryResponse.json();
   }
@@ -142,7 +157,7 @@ function populateFilters() {
 
 function childKey(moment) {
   if (!moment.identityCandidate || moment.identityConfidence === "low") return "";
-  return `${moment.identityClass}::${moment.identityCandidate}`;
+  return rosterKey(moment.identityClass, moment.identityCandidate);
 }
 
 function identityLabel(moment) {
@@ -152,32 +167,29 @@ function identityLabel(moment) {
 }
 
 function childLabel(child) {
-  return `${child.name} · ${child.className} · ${child.count} 个片段`;
+  return child.count
+    ? `${child.name} · ${child.className} · ${child.count} 个片段`
+    : `${child.name} · ${child.className} · 未确认片段`;
+}
+
+function selectedRosterChild() {
+  const key = $("childFilter").value;
+  return state.roster.find((child) => child.key === key) || null;
 }
 
 function populateChildFilter() {
   const selectedVideo = $("videoFilter").value;
   const previous = $("childFilter").value;
-  const childrenByKey = new Map();
+  const counts = new Map();
 
   state.moments.forEach((moment) => {
     if (selectedVideo && moment.videoName !== selectedVideo) return;
     const key = childKey(moment);
     if (!key) return;
-    const child = childrenByKey.get(key) || {
-      key,
-      name: moment.identityCandidate,
-      className: moment.identityClass,
-      faceUrl: moment.rosterFaceUrl,
-      count: 0,
-      bestScore: 0,
-    };
-    child.count += 1;
-    child.bestScore = Math.max(child.bestScore, moment.score);
-    childrenByKey.set(key, child);
+    counts.set(key, (counts.get(key) || 0) + 1);
   });
 
-  const children = [...childrenByKey.values()].sort((a, b) =>
+  const children = state.roster.map((child) => ({ ...child, count: counts.get(child.key) || 0 })).sort((a, b) =>
     a.name.localeCompare(b.name, "zh-CN") || a.className.localeCompare(b.className, "zh-CN")
   );
   $("childFilter").innerHTML = [
@@ -296,6 +308,7 @@ function momentsForSelectedChild() {
 }
 
 function summarizeBehaviors(rows) {
+  if (!rows.length) return "无可靠片段";
   const counts = new Map();
   rows.forEach((moment) => {
     counts.set(moment.socialBehavior, (counts.get(moment.socialBehavior) || 0) + 1);
@@ -311,15 +324,16 @@ function renderChildSummary() {
   const child = $("childFilter").value;
   const rows = momentsForSelectedChild();
   const selected = child ? rows[0] : null;
+  const rosterChild = selectedRosterChild();
   const filteredCount = filteredMoments().length;
   const behaviorText = summarizeBehaviors(rows);
   const portrait = $("childPortraitImage");
   const portraitName = $("childPortraitName");
 
-  if (selected) {
-    portrait.src = selected.rosterFaceUrl;
-    portrait.alt = `${selected.identityCandidate} 大头照`;
-    portraitName.textContent = `${selected.identityCandidate} · ${selected.identityClass}`;
+  if (rosterChild) {
+    portrait.src = rosterChild.faceUrl;
+    portrait.alt = `${rosterChild.name} 大头照`;
+    portraitName.textContent = `${rosterChild.name} · ${rosterChild.className}`;
   } else {
     portrait.src = emptyPortrait;
     portrait.alt = "请选择儿童";
@@ -328,6 +342,8 @@ function renderChildSummary() {
 
   $("childSummaryName").textContent = selected
     ? `${selected.identityCandidate} · ${selected.identityClass}`
+    : rosterChild
+      ? `${rosterChild.name} · ${rosterChild.className}`
     : $("videoFilter").value
       ? `当前视频全部儿童`
       : "请选择儿童";
@@ -335,7 +351,9 @@ function renderChildSummary() {
   $("childSummaryBehaviors").textContent = behaviorText;
   $("childSummaryText").textContent = selected
     ? `已选择 ${selected.identityCandidate}。下方展示该儿童的候选片段；每段会保留疑似匹配证据、匿名轨迹和社会行为解释，便于老师复核。`
-    : "先选择一个名单儿童，系统会显示该儿童的大头照，并列出与其衣服/身体 ReID 候选关联的精彩片段。";
+    : rosterChild
+      ? `已选择 ${rosterChild.name}。当前目标框级 ReID 没有达到可靠阈值的片段，因此不展示疑似片段，避免错认。`
+      : "先选择一个名单儿童，系统会显示该儿童的大头照，并列出与其衣服/身体 ReID 候选关联的精彩片段。";
   renderChildPreviews();
 }
 

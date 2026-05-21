@@ -25,6 +25,7 @@ class GalleryItem:
     child_id: str
     class_name: str
     image_path: str
+    variant_index: int
     embedding: torch.Tensor
 
 
@@ -132,10 +133,10 @@ def build_gallery(face_dir: Path, model, preprocess, device: str, batch_size: in
             continue
         variants = gallery_variants(image)
         embeddings = embed_images(model, preprocess, variants, device, batch_size)
-        embedding = embeddings.mean(dim=0)
-        embedding = embedding / embedding.norm().clamp_min(1e-6)
         class_name, child_id = parse_child_name(path)
-        items.append(GalleryItem(child_id, class_name, str(path), embedding))
+        for variant_index, embedding in enumerate(embeddings):
+            embedding = embedding / embedding.norm().clamp_min(1e-6)
+            items.append(GalleryItem(child_id, class_name, str(path), variant_index, embedding))
     return items
 
 
@@ -172,22 +173,30 @@ def gallery_matrix(gallery: list[GalleryItem], device: str) -> torch.Tensor:
 
 def topk_matches(embeddings: torch.Tensor, gallery: list[GalleryItem], matrix: torch.Tensor, top_k: int) -> list[list[dict[str, Any]]]:
     scores = embeddings.to(matrix.device) @ matrix.T
-    values, indices = torch.topk(scores, k=min(top_k, len(gallery)), dim=1)
-    values = values.detach().cpu().tolist()
-    indices = indices.detach().cpu().tolist()
+    indices = torch.argsort(scores, dim=1, descending=True).detach().cpu().tolist()
+    scores_cpu = scores.detach().cpu()
     results: list[list[dict[str, Any]]] = []
-    for row_values, row_indices in zip(values, indices):
+    for row_number, row_indices in enumerate(indices):
         candidates = []
-        for value, index in zip(row_values, row_indices):
+        seen_children: set[str] = set()
+        for index in row_indices:
             item = gallery[index]
+            child_key = f"{item.class_name}::{item.child_id}"
+            if child_key in seen_children:
+                continue
+            seen_children.add(child_key)
+            value = float(scores_cpu[row_number, index])
             candidates.append(
                 {
                     "child_id": item.child_id,
                     "class_name": item.class_name,
-                    "similarity": round(float(value), 4),
+                    "similarity": round(value, 4),
                     "image_path": item.image_path,
+                    "variant_index": item.variant_index,
                 }
             )
+            if len(candidates) >= top_k:
+                break
         results.append(candidates)
     return results
 

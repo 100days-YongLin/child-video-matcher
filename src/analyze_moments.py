@@ -738,6 +738,8 @@ def score_windows(
                     },
                     "thumbnail": str(thumbnail_path),
                     "clip": str(clip_path) if make_clips else "",
+                    "target_time_sec": round(float(mid_det.t), 3),
+                    "target_bbox": [round(float(v), 2) for v in mid_det.bbox],
                     "_mid_time": float(mid_det.t),
                     "_mid_bbox": [float(v) for v in mid_det.bbox],
                     "review_required": True,
@@ -843,6 +845,8 @@ def write_csv(moments: list[dict[str, Any]], output_path: Path) -> None:
         "social_description",
         "thumbnail",
         "clip",
+        "target_time_sec",
+        "target_bbox",
         "review_required",
         "notes",
     ]
