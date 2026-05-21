@@ -120,10 +120,50 @@ function populateFilters() {
     '<option value="">全部行为</option>',
     ...behaviors.map((behavior) => `<option value="${behavior}">${behavior}</option>`),
   ].join("");
+
+  populateChildFilter();
+}
+
+function childKey(moment) {
+  return `${moment.videoName}::${moment.personClusterId}`;
+}
+
+function childLabel(moment, selectedVideo) {
+  return selectedVideo ? moment.personClusterId : `${moment.personClusterId} · ${moment.videoLabel}`;
+}
+
+function populateChildFilter() {
+  const selectedVideo = $("videoFilter").value;
+  const previous = $("childFilter").value;
+  const children = [];
+  const seen = new Set();
+
+  state.moments.forEach((moment) => {
+    if (selectedVideo && moment.videoName !== selectedVideo) return;
+    const key = childKey(moment);
+    if (seen.has(key)) return;
+    seen.add(key);
+    children.push({
+      key,
+      label: childLabel(moment, selectedVideo),
+      sort: `${moment.videoName}-${moment.personClusterId}`,
+    });
+  });
+
+  children.sort((a, b) => a.sort.localeCompare(b.sort, "zh-CN"));
+  $("childFilter").innerHTML = [
+    '<option value="">全部儿童</option>',
+    ...children.map((child) => `<option value="${child.key}">${child.label}</option>`),
+  ].join("");
+
+  if (children.some((child) => child.key === previous)) {
+    $("childFilter").value = previous;
+  }
 }
 
 function filteredMoments() {
   const video = $("videoFilter").value;
+  const child = $("childFilter").value;
   const dimension = $("dimensionFilter").value;
   const behavior = $("behaviorFilter").value;
   const minScore = Number($("scoreFilter").value);
@@ -132,6 +172,7 @@ function filteredMoments() {
 
   const rows = state.moments.filter((moment) => {
     if (video && moment.videoName !== video) return false;
+    if (child && childKey(moment) !== child) return false;
     if (dimension && moment.primaryDimensionName !== dimension) return false;
     if (behavior && moment.socialBehavior !== behavior) return false;
     if (moment.score < minScore) return false;
@@ -240,7 +281,12 @@ function formatTime(seconds) {
 }
 
 function bindControls() {
-  ["videoFilter", "dimensionFilter", "behaviorFilter", "scoreFilter", "trackSearch", "sortSelect"].forEach((id) => {
+  $("videoFilter").addEventListener("change", () => {
+    populateChildFilter();
+    renderMoments();
+  });
+
+  ["childFilter", "dimensionFilter", "behaviorFilter", "scoreFilter", "trackSearch", "sortSelect"].forEach((id) => {
     $(id).addEventListener("input", renderMoments);
     $(id).addEventListener("change", renderMoments);
   });
