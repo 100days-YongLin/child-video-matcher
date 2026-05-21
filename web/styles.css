@@ -177,6 +177,58 @@ h1 {
   line-height: 1.55;
 }
 
+.child-preview-strip {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  max-height: 250px;
+  overflow: auto;
+  padding-top: 2px;
+}
+
+.child-preview {
+  display: grid;
+  gap: 7px;
+  padding: 8px;
+  border: 1px solid #b9d9d5;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.child-preview[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(20, 124, 114, 0.18);
+}
+
+.child-preview img {
+  width: 100%;
+  display: block;
+  border-radius: 6px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: #e8ecef;
+}
+
+.child-preview strong,
+.child-preview span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.child-preview strong {
+  font-size: 14px;
+}
+
+.child-preview span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .workspace {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);

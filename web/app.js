@@ -159,6 +159,57 @@ function populateChildFilter() {
   if (children.some((child) => child.key === previous)) {
     $("childFilter").value = previous;
   }
+  renderChildPreviews();
+}
+
+function childPreviewRows() {
+  const selectedVideo = $("videoFilter").value;
+  const bestByChild = new Map();
+  state.moments.forEach((moment) => {
+    if (selectedVideo && moment.videoName !== selectedVideo) return;
+    const key = childKey(moment);
+    const previous = bestByChild.get(key);
+    if (!previous || moment.score > previous.score) {
+      bestByChild.set(key, moment);
+    }
+  });
+  return [...bestByChild.values()].sort((a, b) =>
+    `${a.videoName}-${a.personClusterId}`.localeCompare(`${b.videoName}-${b.personClusterId}`, "zh-CN")
+  );
+}
+
+function renderChildPreviews() {
+  const container = $("childPreviewStrip");
+  if (!container) return;
+  const selected = $("childFilter").value;
+  const rows = childPreviewRows();
+  container.innerHTML = "";
+
+  rows.forEach((moment) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "child-preview";
+    button.setAttribute("aria-pressed", String(childKey(moment) === selected));
+    button.innerHTML = `
+      <img src="${moment.thumbnailUrl}" alt="${moment.personClusterId} 快照" />
+      <strong>${moment.personClusterId}</strong>
+      <span>${moment.socialBehavior} · ${moment.score.toFixed(2)}</span>
+    `;
+    button.addEventListener("click", () => {
+      $("childFilter").value = childKey(moment);
+      selectMoment(moment, false);
+    });
+    container.appendChild(button);
+  });
+}
+
+function selectFirstFilteredMoment() {
+  const rows = filteredMoments();
+  if (rows[0]) {
+    selectMoment(rows[0], false);
+  } else {
+    renderMoments();
+  }
 }
 
 function filteredMoments() {
@@ -235,6 +286,7 @@ function renderChildSummary() {
   $("childSummaryText").textContent = selected
     ? `已筛选 ${selected.personClusterId} 的专属片段。该匿名儿童由原始 Track ${selected.sourceTrackIds || selected.trackId} 合并而来；下方每张卡片给出一个候选社会行为，并用文字解释为什么这段适合作为观察素材。`
     : "选择某个匿名儿童后，下方只展示该儿童的候选片段，并保留每段的社会行为解释与原始 Track 追溯。";
+  renderChildPreviews();
 }
 
 function updateMetrics() {
@@ -303,10 +355,12 @@ function selectMoment(moment, shouldScroll = true) {
   const image = $("detailImage");
   if (moment.clipUrl) {
     video.src = moment.clipUrl;
+    video.poster = moment.thumbnailUrl;
     video.style.display = "block";
     image.style.display = "none";
   } else {
     video.removeAttribute("src");
+    video.removeAttribute("poster");
     video.style.display = "none";
     image.src = moment.thumbnailUrl;
     image.style.display = "block";
@@ -327,10 +381,12 @@ function formatTime(seconds) {
 function bindControls() {
   $("videoFilter").addEventListener("change", () => {
     populateChildFilter();
-    renderMoments();
+    selectFirstFilteredMoment();
   });
 
-  ["childFilter", "dimensionFilter", "behaviorFilter", "scoreFilter", "trackSearch", "sortSelect"].forEach((id) => {
+  $("childFilter").addEventListener("change", selectFirstFilteredMoment);
+
+  ["dimensionFilter", "behaviorFilter", "scoreFilter", "trackSearch", "sortSelect"].forEach((id) => {
     $(id).addEventListener("input", renderMoments);
     $(id).addEventListener("change", renderMoments);
   });

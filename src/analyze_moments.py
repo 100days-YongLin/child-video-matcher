@@ -176,10 +176,39 @@ def extract_frame(video_path: Path, time_sec: float) -> np.ndarray | None:
     return frame if ok else None
 
 
-def cut_clip(video_path: Path, start: float, end: float, output_path: Path) -> bool:
+def cut_clip(
+    video_path: Path,
+    start: float,
+    end: float,
+    output_path: Path,
+    highlight_bbox: list[float] | None = None,
+) -> bool:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     duration = max(0.1, end - start)
+    video_args: list[str]
+    if highlight_bbox:
+        x1, y1, x2, y2 = [max(0, int(round(v))) for v in highlight_bbox]
+        box_w = max(1, x2 - x1)
+        box_h = max(1, y2 - y1)
+        video_args = [
+            "-vf",
+            f"drawbox=x={x1}:y={y1}:w={box_w}:h={box_h}:color=lime@0.95:t=6",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-c:a",
+            "aac",
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+        ]
+    else:
+        video_args = ["-c", "copy"]
     cmd = [
         ffmpeg,
         "-hide_banner",
@@ -192,8 +221,7 @@ def cut_clip(video_path: Path, start: float, end: float, output_path: Path) -> b
         str(video_path),
         "-t",
         f"{duration:.3f}",
-        "-c",
-        "copy",
+        *video_args,
         str(output_path),
     ]
     result = subprocess.run(cmd, capture_output=True, text=True)
@@ -663,6 +691,7 @@ def score_windows(
                 max(0.0, float(moment["start_sec"])),
                 float(moment["end_sec"]),
                 clip_path,
+                highlight_bbox=moment["_mid_bbox"],
             )
             if not clip_created:
                 moment["clip"] = ""
@@ -735,13 +764,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--top-n", default=5, type=int, help="Moments per video.")
     parser.add_argument(
         "--max-height-ratio",
-        default=0.42,
+        default=0.34,
         type=float,
         help="Filter likely adults as primary subjects by bbox/frame height.",
     )
     parser.add_argument(
         "--max-area-ratio",
-        default=0.055,
+        default=0.038,
         type=float,
         help="Filter likely adults/near-camera subjects by bbox/frame area.",
     )
