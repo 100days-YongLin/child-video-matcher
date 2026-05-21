@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>托育精彩瞬间分析台</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div>
+        <p class="eyebrow">PicTale MVP Review</p>
+        <h1>托育精彩瞬间分析台</h1>
+      </div>
+      <div class="status-pill" id="dataStatus">加载数据中</div>
+    </header>
+
+    <main class="shell">
+      <section class="metrics" aria-label="总览指标">
+        <div class="metric">
+          <span>候选片段</span>
+          <strong id="metricMoments">0</strong>
+        </div>
+        <div class="metric">
+          <span>分析视频</span>
+          <strong id="metricVideos">0</strong>
+        </div>
+        <div class="metric">
+          <span>匿名轨迹</span>
+          <strong id="metricTracks">0</strong>
+        </div>
+        <div class="metric">
+          <span>最高评分</span>
+          <strong id="metricTopScore">0.00</strong>
+        </div>
+      </section>
+
+      <section class="workspace">
+        <aside class="filters" aria-label="筛选条件">
+          <label class="field">
+            <span>视频</span>
+            <select id="videoFilter"></select>
+          </label>
+          <label class="field">
+            <span>发展维度</span>
+            <select id="dimensionFilter"></select>
+          </label>
+          <label class="field">
+            <span>最低评分</span>
+            <input id="scoreFilter" type="range" min="0" max="1" step="0.01" value="0" />
+            <output id="scoreValue">0.00</output>
+          </label>
+          <label class="field">
+            <span>搜索 Track</span>
+            <input id="trackSearch" type="search" placeholder="例如 311" />
+          </label>
+          <div class="note">
+            当前结果是弱标签候选，适合老师或算法同学初筛，不等同于自动推送结论。
+          </div>
+        </aside>
+
+        <section class="review-pane">
+          <div class="pane-toolbar">
+            <div>
+              <h2>候选片段</h2>
+              <p id="resultCount">0 条结果</p>
+            </div>
+            <div class="sort-control">
+              <label for="sortSelect">排序</label>
+              <select id="sortSelect">
+                <option value="score">评分最高</option>
+                <option value="time">时间最早</option>
+                <option value="track">Track ID</option>
+              </select>
+            </div>
+          </div>
+          <div class="moment-grid" id="momentGrid"></div>
+        </section>
+      </section>
+
+      <section class="detail" id="detailPanel" aria-label="片段详情">
+        <div class="detail-main">
+          <video id="detailVideo" controls playsinline></video>
+          <img id="detailImage" alt="候选片段缩略图" />
+        </div>
+        <div class="detail-meta">
+          <p class="eyebrow">Selected Moment</p>
+          <h2 id="detailTitle">请选择一个候选片段</h2>
+          <p id="detailDescription">点击上方任意卡片，可查看原声短视频、评分构成和弱标签说明。</p>
+          <dl class="kv">
+            <div><dt>视频</dt><dd id="detailVideoName">-</dd></div>
+            <div><dt>时间</dt><dd id="detailTime">-</dd></div>
+            <div><dt>Track</dt><dd id="detailTrack">-</dd></div>
+            <div><dt>评分</dt><dd id="detailScore">-</dd></div>
+          </dl>
+        </div>
+      </section>
+    </main>
+
+    <template id="momentTemplate">
+      <article class="moment-card">
+        <button class="thumb-button" type="button">
+          <img alt="" />
+          <span class="score-badge"></span>
+        </button>
+        <div class="card-body">
+          <div class="card-title-row">
+            <h3></h3>
+            <span class="tag"></span>
+          </div>
+          <p class="time"></p>
+          <p class="desc"></p>
+        </div>
+      </article>
+    </template>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

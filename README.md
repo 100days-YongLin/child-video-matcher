@@ -23,6 +23,20 @@ python src/analyze_moments.py --input "D:\260520监控视频\监控视频" --out
 - `outputs/thumbnails/*.jpg`：候选窗口缩略图
 - `outputs/clips/*.mp4`：候选窗口原声切片，依赖 `imageio-ffmpeg`
 
+## Web 可视化
+
+先确保已经生成 `outputs/moments.csv`、`outputs/thumbnails` 和 `outputs/clips`，再启动本地服务：
+
+```powershell
+python -m http.server 8765
+```
+
+浏览器打开：
+
+```text
+http://localhost:8765/web/
+```
+
 ## 重要限制
 
 - 现阶段使用通用 YOLO person 检测，不是托育儿童专用模型。
