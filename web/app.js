@@ -66,7 +66,9 @@ function normalizeMoment(row, index) {
     videoName,
     videoLabel: stripExtension(videoName),
     anonymousChildId: row.anonymous_child_id,
+    personClusterId: row.person_cluster_id || `C${String(row.track_id || 0).padStart(3, "0")}`,
     trackId: Number(row.track_id || 0),
+    sourceTrackIds: row.source_track_ids || "",
     startSec: Number(row.start_sec || 0),
     endSec: Number(row.end_sec || 0),
     durationSec: Number(row.duration_sec || 0),
@@ -74,7 +76,10 @@ function normalizeMoment(row, index) {
     primaryDimension: row.primary_dimension,
     primaryDimensionName: row.primary_dimension_name || row.primary_dimension,
     secondaryDimensions: row.secondary_dimensions,
+    socialBehavior: row.social_behavior || "未分类",
+    socialTags: row.social_tags || "",
     description: row.description,
+    socialDescription: row.social_description || "",
     thumbnailUrl: assetUrl(row.thumbnail, "thumbnails"),
     clipUrl: assetUrl(row.clip, "clips"),
     notes: row.notes,
@@ -99,6 +104,7 @@ async function loadData() {
 function populateFilters() {
   const videos = [...new Set(state.moments.map((moment) => moment.videoName))];
   const dimensions = [...new Set(state.moments.map((moment) => moment.primaryDimensionName))];
+  const behaviors = [...new Set(state.moments.map((moment) => moment.socialBehavior))];
 
   $("videoFilter").innerHTML = [
     '<option value="">全部视频</option>',
@@ -109,11 +115,17 @@ function populateFilters() {
     '<option value="">全部维度</option>',
     ...dimensions.map((dimension) => `<option value="${dimension}">${dimension}</option>`),
   ].join("");
+
+  $("behaviorFilter").innerHTML = [
+    '<option value="">全部行为</option>',
+    ...behaviors.map((behavior) => `<option value="${behavior}">${behavior}</option>`),
+  ].join("");
 }
 
 function filteredMoments() {
   const video = $("videoFilter").value;
   const dimension = $("dimensionFilter").value;
+  const behavior = $("behaviorFilter").value;
   const minScore = Number($("scoreFilter").value);
   const trackSearch = $("trackSearch").value.trim();
   const sort = $("sortSelect").value;
@@ -121,8 +133,16 @@ function filteredMoments() {
   const rows = state.moments.filter((moment) => {
     if (video && moment.videoName !== video) return false;
     if (dimension && moment.primaryDimensionName !== dimension) return false;
+    if (behavior && moment.socialBehavior !== behavior) return false;
     if (moment.score < minScore) return false;
-    if (trackSearch && !String(moment.trackId).includes(trackSearch)) return false;
+    if (
+      trackSearch &&
+      !String(moment.trackId).includes(trackSearch) &&
+      !moment.personClusterId.toLowerCase().includes(trackSearch.toLowerCase()) &&
+      !moment.sourceTrackIds.includes(trackSearch)
+    ) {
+      return false;
+    }
     return true;
   });
 
@@ -137,8 +157,8 @@ function updateMetrics() {
   const videos = new Set(state.moments.map((moment) => moment.videoName));
   const topScore = Math.max(0, ...state.moments.map((moment) => moment.score));
   const trackCount = state.summary
-    ? state.summary.results.reduce((sum, result) => sum + (result.tracks?.length || 0), 0)
-    : new Set(state.moments.map((moment) => `${moment.videoName}-${moment.trackId}`)).size;
+    ? state.summary.results.reduce((sum, result) => sum + (result.info?.person_cluster_count || result.tracks?.length || 0), 0)
+    : new Set(state.moments.map((moment) => `${moment.videoName}-${moment.personClusterId}`)).size;
 
   $("metricMoments").textContent = state.moments.length;
   $("metricVideos").textContent = videos.size;
@@ -172,10 +192,10 @@ function renderMoments() {
 
     img.src = moment.thumbnailUrl;
     img.alt = `${moment.videoLabel} Track ${moment.trackId} 缩略图`;
-    title.textContent = `Track ${moment.trackId}`;
-    tag.textContent = moment.primaryDimensionName;
+    title.textContent = `${moment.personClusterId}`;
+    tag.textContent = moment.socialBehavior;
     time.textContent = `${formatTime(moment.startSec)} - ${formatTime(moment.endSec)} · ${moment.durationSec.toFixed(1)}s`;
-    desc.textContent = moment.description;
+    desc.textContent = moment.socialDescription || moment.description;
     badge.textContent = moment.score.toFixed(2);
     button.addEventListener("click", () => selectMoment(moment));
     card.dataset.selected = state.selected?.id === moment.id ? "true" : "false";
@@ -185,11 +205,13 @@ function renderMoments() {
 
 function selectMoment(moment, shouldScroll = true) {
   state.selected = moment;
-  $("detailTitle").textContent = `Track ${moment.trackId} · ${moment.primaryDimensionName}`;
-  $("detailDescription").textContent = moment.description || moment.notes || "";
+  $("detailTitle").textContent = `${moment.personClusterId} · ${moment.socialBehavior}`;
+  $("detailDescription").textContent = moment.socialDescription || moment.description || moment.notes || "";
   $("detailVideoName").textContent = moment.videoName;
   $("detailTime").textContent = `${formatTime(moment.startSec)} - ${formatTime(moment.endSec)}`;
-  $("detailTrack").textContent = `匿名轨迹 ${moment.trackId}`;
+  $("detailTrack").textContent = `匿名儿童 ${moment.personClusterId}`;
+  $("detailSources").textContent = moment.sourceTrackIds || `Track ${moment.trackId}`;
+  $("detailBehavior").textContent = `${moment.socialBehavior} · ${moment.primaryDimensionName}`;
   $("detailScore").textContent = moment.score.toFixed(4);
 
   const video = $("detailVideo");
@@ -218,7 +240,7 @@ function formatTime(seconds) {
 }
 
 function bindControls() {
-  ["videoFilter", "dimensionFilter", "scoreFilter", "trackSearch", "sortSelect"].forEach((id) => {
+  ["videoFilter", "dimensionFilter", "behaviorFilter", "scoreFilter", "trackSearch", "sortSelect"].forEach((id) => {
     $(id).addEventListener("input", renderMoments);
     $(id).addEventListener("change", renderMoments);
   });

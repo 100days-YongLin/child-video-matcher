@@ -42,9 +42,14 @@ class Detection:
 class Track:
     track_id: int
     detections: list[Detection] = field(default_factory=list)
+    source_track_ids: list[int] = field(default_factory=list)
 
     def add(self, det: Detection) -> None:
         self.detections.append(det)
+
+    def finalize_sources(self) -> None:
+        if not self.source_track_ids:
+            self.source_track_ids = [int(self.track_id)]
 
     @property
     def duration(self) -> float:
@@ -276,6 +281,102 @@ def detect_tracks(
     return tracks, info
 
 
+def mean_appearance(track: Track) -> np.ndarray:
+    if not track.detections:
+        return np.zeros(24, dtype=np.float32)
+    return np.array([d.appearance for d in track.detections], dtype=np.float32).mean(axis=0)
+
+
+def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+    if denom <= 1e-9:
+        return 0.0
+    return float(np.dot(a, b) / denom)
+
+
+def center_at_edge(track: Track, first: bool) -> tuple[float, float]:
+    if not track.detections:
+        return (0.0, 0.0)
+    return track.detections[0].center if first else track.detections[-1].center
+
+
+def tracks_overlap(a: Track, b: Track) -> bool:
+    return max(a.first_seen, b.first_seen) < min(a.last_seen, b.last_seen)
+
+
+def merge_child_tracks(
+    tracks: dict[int, Track],
+    frame_diag: float,
+    max_gap_sec: float = 10.0,
+) -> tuple[dict[int, Track], list[dict[str, Any]]]:
+    """Merge fragmented detector tracks into anonymous child clusters.
+
+    This is deliberately conservative: only non-overlapping tracks with similar
+    color appearance and plausible spatial continuity are merged.
+    """
+    candidates = [t for t in tracks.values() if t.detections]
+    for track in candidates:
+        track.finalize_sources()
+
+    ordered = sorted(candidates, key=lambda t: (t.first_seen, t.track_id))
+    clusters: list[Track] = []
+    merge_events: list[dict[str, Any]] = []
+
+    for raw in ordered:
+        raw_appearance = mean_appearance(raw)
+        best_index: int | None = None
+        best_score = 0.0
+        best_gap = 0.0
+        best_distance = 0.0
+
+        for index, cluster in enumerate(clusters):
+            if tracks_overlap(cluster, raw):
+                continue
+            if cluster.last_seen > raw.first_seen:
+                continue
+            gap = raw.first_seen - cluster.last_seen
+            if gap < 0 or gap > max_gap_sec:
+                continue
+            similarity = cosine_similarity(mean_appearance(cluster), raw_appearance)
+            distance = math.dist(center_at_edge(cluster, first=False), center_at_edge(raw, first=True))
+            distance_norm = distance / max(1.0, frame_diag)
+            if similarity < 0.78:
+                continue
+            if distance_norm > 0.23 and similarity < 0.90:
+                continue
+            score = (0.70 * similarity) + (0.20 * (1.0 - min(1.0, distance_norm))) + (0.10 * (1.0 - gap / max_gap_sec))
+            if score > best_score:
+                best_index = index
+                best_score = score
+                best_gap = gap
+                best_distance = distance
+
+        if best_index is None:
+            cluster_id = len(clusters) + 1
+            cluster = Track(track_id=cluster_id)
+            cluster.detections = list(raw.detections)
+            cluster.source_track_ids = list(raw.source_track_ids)
+            clusters.append(cluster)
+            continue
+
+        cluster = clusters[best_index]
+        before_sources = list(cluster.source_track_ids)
+        cluster.detections.extend(raw.detections)
+        cluster.detections.sort(key=lambda d: d.t)
+        cluster.source_track_ids = sorted(set(cluster.source_track_ids + raw.source_track_ids))
+        merge_events.append(
+            {
+                "person_cluster_id": int(cluster.track_id),
+                "merged_source_track_ids": before_sources + raw.source_track_ids,
+                "gap_sec": round(float(best_gap), 3),
+                "edge_distance_px": round(float(best_distance), 2),
+                "merge_score": round(float(best_score), 4),
+            }
+        )
+
+    return {cluster.track_id: cluster for cluster in clusters}, merge_events
+
+
 def nearby_count(
     track_id: int,
     detections: list[Detection],
@@ -298,6 +399,113 @@ def nearby_count(
         if any(abs(det.t - ot) <= 1.0 and math.dist(det.center, oc) <= threshold for ot, oc in other_points):
             count += 1
     return count
+
+
+def social_context(
+    track_id: int,
+    detections: list[Detection],
+    all_tracks: dict[int, Track],
+    start: float,
+    end: float,
+    frame_diag: float,
+) -> dict[str, Any]:
+    if not detections:
+        return {
+            "nearby_ratio": 0.0,
+            "nearby_unique_children": 0,
+            "group_size_estimate": 1,
+            "approach_events": 0,
+        }
+
+    near_threshold = frame_diag * 0.08
+    mid_threshold = frame_diag * 0.16
+    nearby_hits = 0
+    nearby_ids: set[int] = set()
+    midrange_ids: set[int] = set()
+    approach_events = 0
+
+    for other_id, other in all_tracks.items():
+        if other_id == track_id:
+            continue
+        paired_distances: list[float] = []
+        other_dets = other.detections_in(start, end)
+        if not other_dets:
+            continue
+        for det in detections:
+            nearest = min(
+                (
+                    math.dist(det.center, other_det.center)
+                    for other_det in other_dets
+                    if abs(det.t - other_det.t) <= 1.0
+                ),
+                default=None,
+            )
+            if nearest is None:
+                continue
+            paired_distances.append(nearest)
+            if nearest <= near_threshold:
+                nearby_hits += 1
+                nearby_ids.add(int(other_id))
+            elif nearest <= mid_threshold:
+                midrange_ids.add(int(other_id))
+        if len(paired_distances) >= 3 and paired_distances[-1] < paired_distances[0] * 0.72:
+            approach_events += 1
+
+    nearby_ratio = min(1.0, nearby_hits / max(1, len(detections)))
+    return {
+        "nearby_ratio": round(float(nearby_ratio), 4),
+        "nearby_unique_children": len(nearby_ids),
+        "midrange_unique_children": len(midrange_ids),
+        "group_size_estimate": 1 + len(nearby_ids | midrange_ids),
+        "approach_events": approach_events,
+    }
+
+
+def social_behavior_for_window(
+    context: dict[str, Any],
+    motion_norm: float,
+    stability: float,
+) -> tuple[str, str, list[str]]:
+    nearby_ratio = float(context["nearby_ratio"])
+    nearby_unique = int(context["nearby_unique_children"])
+    midrange_unique = int(context["midrange_unique_children"])
+    group_size = int(context["group_size_estimate"])
+    approach_events = int(context["approach_events"])
+
+    secondary: list[str] = []
+    if nearby_unique >= 2 and nearby_ratio >= 0.35:
+        label = "小组共同活动"
+        description = "同一时间附近出现多名儿童，可能是共同游戏、围观或集体活动片段。"
+        secondary = ["同伴互动", "群体参与"]
+    elif nearby_ratio >= 0.38 and nearby_unique >= 1 and motion_norm >= 0.35:
+        label = "同伴追随/轮流"
+        description = "目标儿童与同伴保持近距离并伴随明显移动，可能包含追随、轮流或接续玩耍。"
+        secondary = ["同伴互动", "动作协同"]
+    elif nearby_ratio >= 0.22 and nearby_unique >= 1:
+        label = "近距离同伴互动"
+        description = "目标儿童与同伴持续近距离停留，适合作为社会性互动候选素材。"
+        secondary = ["同伴互动"]
+    elif approach_events > 0:
+        label = "主动接近同伴"
+        description = "目标儿童与他人距离明显缩短，可能是主动靠近、加入游戏或寻求互动。"
+        secondary = ["主动接近"]
+    elif midrange_unique >= 2:
+        label = "同区群体游戏"
+        description = "目标儿童处在多名同伴附近，但直接近距离接触较少，可能是同区游戏或围观。"
+        secondary = ["群体参与", "同区活动"]
+    elif midrange_unique >= 1 and stability >= 0.35:
+        label = "平行游戏"
+        description = "目标儿童与同伴处在同一区域但直接接触较少，可能对应托育常见平行游戏。"
+        secondary = ["同区活动"]
+    elif motion_norm >= 0.50:
+        label = "独立探索"
+        description = "目标儿童有明显移动或探索行为，当前窗口未发现稳定近距离同伴互动。"
+        secondary = ["自主活动"]
+    else:
+        label = "安静观察/等待"
+        description = "目标儿童动作较稳定，可能是在观察、等待或短暂停留，需要人工结合画面复核。"
+        secondary = ["中性片段"]
+    return label, description, secondary
 
 
 def dimension_for_window(motion_norm: float, interaction_norm: float, stability: float) -> tuple[str, list[str], str]:
@@ -349,8 +557,8 @@ def score_windows(
             motion_norm = min(1.0, motion / (frame_diag * 0.65))
             clarity = min(1.0, float(np.mean([d.sharpness for d in dets])) / 280.0)
             confidence = float(np.mean([d.conf for d in dets]))
-            nearby = nearby_count(track_id, dets, tracks, start, end, frame_diag)
-            interaction_norm = min(1.0, nearby / max(1, len(dets)))
+            context = social_context(track_id, dets, tracks, start, end, frame_diag)
+            interaction_norm = float(context["nearby_ratio"])
             stability = min(1.0, coverage)
             score = (
                 0.35 * motion_norm
@@ -365,15 +573,20 @@ def score_windows(
             primary, secondary, description = dimension_for_window(
                 motion_norm, interaction_norm, stability
             )
+            social_label, social_description, social_tags = social_behavior_for_window(
+                context, motion_norm, stability
+            )
             mid_det = dets[len(dets) // 2]
-            safe_name = f"{video_path.stem}_track{track_id}_{int(start*1000):08d}"
+            safe_name = f"{video_path.stem}_child{track_id:03d}_{int(start*1000):08d}"
             thumbnail_path = output_dir / "thumbnails" / f"{safe_name}.jpg"
             clip_path = output_dir / "clips" / f"{safe_name}.mp4"
             moments.append(
                 {
                     "video": str(video_path),
+                    "person_cluster_id": f"C{int(track_id):03d}",
                     "track_id": int(track_id),
-                    "anonymous_child_id": f"{video_path.stem}#T{int(track_id)}",
+                    "source_track_ids": track.source_track_ids,
+                    "anonymous_child_id": f"{video_path.stem}#C{int(track_id):03d}",
                     "start_sec": round(start, 3),
                     "end_sec": round(end, 3),
                     "duration_sec": round(end - start, 3),
@@ -381,10 +594,16 @@ def score_windows(
                     "primary_dimension": primary,
                     "primary_dimension_name": DEVELOPMENT_DIMENSIONS[primary],
                     "secondary_dimensions": secondary,
+                    "social_behavior": social_label,
+                    "social_tags": social_tags,
                     "description": description,
+                    "social_description": social_description,
                     "quality": {
                         "motion_norm": round(float(motion_norm), 4),
                         "interaction_norm": round(float(interaction_norm), 4),
+                        "nearby_unique_children": int(context["nearby_unique_children"]),
+                        "group_size_estimate": int(context["group_size_estimate"]),
+                        "approach_events": int(context["approach_events"]),
                         "clarity": round(float(clarity), 4),
                         "confidence": round(float(confidence), 4),
                         "coverage": round(float(coverage), 4),
@@ -400,7 +619,15 @@ def score_windows(
             start += step
 
     selected: list[dict[str, Any]] = []
+    behavior_counts: dict[str, int] = {}
+    child_counts: dict[str, int] = {}
     for moment in sorted(moments, key=lambda x: x["score"], reverse=True):
+        behavior_key = str(moment.get("social_behavior", ""))
+        child_key = str(moment.get("person_cluster_id", moment["track_id"]))
+        if behavior_counts.get(behavior_key, 0) >= 2:
+            continue
+        if child_counts.get(child_key, 0) >= 2:
+            continue
         overlap = False
         for chosen in selected:
             if moment["video"] != chosen["video"]:
@@ -414,6 +641,8 @@ def score_windows(
                 break
         if not overlap:
             selected.append(moment)
+            behavior_counts[behavior_key] = behavior_counts.get(behavior_key, 0) + 1
+            child_counts[child_key] = child_counts.get(child_key, 0) + 1
         if len(selected) >= top_n:
             break
 
@@ -424,7 +653,7 @@ def score_windows(
             draw_thumbnail(
                 frame,
                 tuple(moment["_mid_bbox"]),
-                f"track {moment['track_id']} {moment['primary_dimension_name']}",
+                f"{moment['person_cluster_id']} {moment['social_behavior']}",
                 thumbnail_path,
             )
         if make_clips and moment["clip"]:
@@ -450,6 +679,8 @@ def track_summary(tracks: dict[int, Track]) -> list[dict[str, Any]]:
         rows.append(
             {
                 "track_id": int(track_id),
+                "person_cluster_id": f"C{int(track_id):03d}",
+                "source_track_ids": track.source_track_ids,
                 "detections": len(track.detections),
                 "first_seen_sec": round(track.first_seen, 3),
                 "last_seen_sec": round(track.last_seen, 3),
@@ -467,7 +698,9 @@ def write_csv(moments: list[dict[str, Any]], output_path: Path) -> None:
     fields = [
         "video",
         "anonymous_child_id",
+        "person_cluster_id",
         "track_id",
+        "source_track_ids",
         "start_sec",
         "end_sec",
         "duration_sec",
@@ -475,7 +708,10 @@ def write_csv(moments: list[dict[str, Any]], output_path: Path) -> None:
         "primary_dimension",
         "primary_dimension_name",
         "secondary_dimensions",
+        "social_behavior",
+        "social_tags",
         "description",
+        "social_description",
         "thumbnail",
         "clip",
         "review_required",
@@ -541,6 +777,12 @@ def main() -> None:
             max_height_ratio=args.max_height_ratio,
             max_area_ratio=args.max_area_ratio,
         )
+        raw_track_count = len(tracks)
+        frame_diag = math.hypot(info["width"], info["height"]) or 1.0
+        tracks, merge_events = merge_child_tracks(tracks, frame_diag=frame_diag)
+        info["raw_track_count"] = raw_track_count
+        info["person_cluster_count"] = len(tracks)
+        info["track_merge_events"] = merge_events
         moments = score_windows(
             video_path=video_path,
             tracks=tracks,
