@@ -292,9 +292,11 @@ function renderChildSummary() {
 function updateMetrics() {
   const videos = new Set(state.moments.map((moment) => moment.videoName));
   const topScore = Math.max(0, ...state.moments.map((moment) => moment.score));
-  const trackCount = state.summary
-    ? state.summary.results.reduce((sum, result) => sum + (result.info?.person_cluster_count || result.tracks?.length || 0), 0)
-    : new Set(state.moments.map((moment) => `${moment.videoName}-${moment.personClusterId}`)).size;
+  const fallbackTrackCount = new Set(state.moments.map((moment) => `${moment.videoName}-${moment.personClusterId}`)).size;
+  const trackCount =
+    state.summary?.results?.length
+      ? state.summary.results.reduce((sum, result) => sum + (result.info?.person_cluster_count || result.tracks?.length || 0), 0)
+      : fallbackTrackCount;
 
   $("metricMoments").textContent = state.moments.length;
   $("metricVideos").textContent = videos.size;

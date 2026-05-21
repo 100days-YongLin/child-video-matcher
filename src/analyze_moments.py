@@ -5,6 +5,7 @@ import csv
 import json
 import math
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -228,6 +229,98 @@ def cut_clip(
     return result.returncode == 0 and output_path.exists()
 
 
+def iter_sampled_frame_batches_ffmpeg(
+    video_path: Path,
+    info: dict[str, Any],
+    sample_fps: float,
+    max_seconds: float | None,
+    batch_size: int,
+) -> Iterator[list[tuple[int, float, np.ndarray]]]:
+    width = int(info["width"] or 0)
+    height = int(info["height"] or 0)
+    source_fps = float(info["fps"] or 25.0)
+    if width <= 0 or height <= 0:
+        return
+
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    cmd = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-hwaccel",
+        "cuda",
+        "-i",
+        str(video_path),
+    ]
+    if max_seconds:
+        cmd += ["-t", f"{max_seconds:.3f}"]
+    cmd += [
+        "-vf",
+        f"fps={sample_fps}",
+        "-pix_fmt",
+        "bgr24",
+        "-f",
+        "rawvideo",
+        "pipe:1",
+    ]
+    frame_size = width * height * 3
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert proc.stdout is not None
+        sample_index = 0
+        batch: list[tuple[int, float, np.ndarray]] = []
+        while True:
+            raw = proc.stdout.read(frame_size)
+            if len(raw) != frame_size:
+                break
+            t = sample_index / sample_fps
+            frame = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 3)).copy()
+            batch.append((int(round(t * source_fps)), t, frame))
+            sample_index += 1
+            if len(batch) >= batch_size:
+                yield batch
+                batch = []
+        if batch:
+            yield batch
+        proc.stdout.close()
+        proc.wait(timeout=10)
+    except Exception:
+        if proc is not None:
+            proc.kill()
+
+
+def assign_detection_to_track(
+    det: Detection,
+    tracks: dict[int, Track],
+    active_track_ids: list[int],
+    frame_diag: float,
+    max_gap_sec: float,
+) -> int | None:
+    best_track_id: int | None = None
+    best_score = -1.0
+    det_app = np.array(det.appearance, dtype=np.float32)
+    for track_id in active_track_ids:
+        track = tracks[track_id]
+        if not track.detections:
+            continue
+        last = track.detections[-1]
+        gap = det.t - last.t
+        if gap < 0 or gap > max_gap_sec:
+            continue
+        distance = math.dist(det.center, last.center)
+        distance_norm = distance / max(1.0, frame_diag)
+        if distance_norm > 0.14:
+            continue
+        app_sim = cosine_similarity(np.array(last.appearance, dtype=np.float32), det_app)
+        score = (0.60 * (1.0 - min(1.0, distance_norm / 0.14))) + (0.30 * max(0.0, app_sim)) + (0.10 * (1.0 - gap / max_gap_sec))
+        if score > best_score:
+            best_track_id = track_id
+            best_score = score
+    return best_track_id
+
+
 def detect_tracks(
     video_path: Path,
     model: YOLO,
@@ -237,44 +330,42 @@ def detect_tracks(
     max_seconds: float | None,
     max_height_ratio: float,
     max_area_ratio: float,
+    device: str | None,
+    yolo_batch: int,
 ) -> tuple[dict[int, Track], dict[str, Any]]:
     info = video_info(video_path)
-    fps = info["fps"] or 25.0
-    frame_step = max(1, int(round(fps / sample_fps)))
-    max_frame = info["frames"]
-    if max_seconds:
-        max_frame = min(max_frame, int(max_seconds * fps))
-
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise RuntimeError(f"Cannot open video: {video_path}")
-
     tracks: dict[int, Track] = {}
-    frame_index = 0
+    active_track_ids: list[int] = []
+    next_track_id = 1
     processed = 0
-    while frame_index < max_frame:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
-        ok, frame = cap.read()
-        if not ok:
-            break
-        t = frame_index / fps
-        results = model.track(
-            frame,
-            persist=True,
+    frame_diag = math.hypot(info["width"], info["height"]) or 1.0
+    frame_batches = iter_sampled_frame_batches_ffmpeg(video_path, info, sample_fps, max_seconds, yolo_batch)
+    for batch in frame_batches:
+        images = [frame for _, _, frame in batch]
+        results = model.predict(
+            images,
             classes=[0],
             conf=conf,
             imgsz=imgsz,
-            tracker="bytetrack.yaml",
+            device=device,
+            batch=len(images),
             verbose=False,
         )
-        result = results[0]
-        if result.boxes is not None and result.boxes.id is not None:
+        for (frame_index, t, frame), result in zip(batch, results):
+            detections: list[Detection] = []
+            active_track_ids = [
+                track_id
+                for track_id in active_track_ids
+                if tracks[track_id].detections and t - tracks[track_id].detections[-1].t <= 3.0
+            ]
+            if result.boxes is None:
+                processed += 1
+                continue
             boxes = result.boxes.xyxy.cpu().numpy()
-            ids = result.boxes.id.cpu().numpy().astype(int)
             confs = result.boxes.conf.cpu().numpy()
             height, width = frame.shape[:2]
             frame_area = float(width * height)
-            for bbox_arr, track_id, det_conf in zip(boxes, ids, confs):
+            for bbox_arr, det_conf in zip(boxes, confs):
                 bbox = tuple(float(v) for v in bbox_arr)
                 x1, y1, x2, y2 = bbox
                 height_ratio = max(0.0, (y2 - y1) / float(height))
@@ -295,13 +386,22 @@ def detect_tracks(
                     sharpness=crop_sharpness(frame, bbox),
                     appearance=crop_appearance(frame, bbox),
                 )
-                tracks.setdefault(track_id, Track(track_id)).add(det)
-        processed += 1
-        frame_index += frame_step
-    cap.release()
+                detections.append(det)
+            for det in sorted(detections, key=lambda d: d.conf, reverse=True):
+                track_id = assign_detection_to_track(det, tracks, active_track_ids, frame_diag, max_gap_sec=3.0)
+                if track_id is None:
+                    track_id = next_track_id
+                    tracks[track_id] = Track(track_id)
+                    next_track_id += 1
+                tracks[track_id].add(det)
+                if track_id not in active_track_ids:
+                    active_track_ids.append(track_id)
+            processed += 1
 
     info["sample_fps"] = sample_fps
     info["processed_frames"] = processed
+    info["tracking_mode"] = "batched_predict_light_reid"
+    info["yolo_batch"] = yolo_batch
     info["child_filter"] = {
         "max_height_ratio": max_height_ratio,
         "max_area_ratio": max_area_ratio,
@@ -761,6 +861,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sample-fps", default=2.0, type=float, help="Detection sampling FPS.")
     parser.add_argument("--conf", default=0.22, type=float, help="Person detection confidence.")
     parser.add_argument("--imgsz", default=640, type=int, help="YOLO inference image size.")
+    parser.add_argument("--device", default="0", help="Ultralytics device, e.g. 0, 1, cuda:0 or cpu.")
+    parser.add_argument("--yolo-batch", default=64, type=int, help="Batch size for fast detection mode.")
     parser.add_argument("--top-n", default=5, type=int, help="Moments per video.")
     parser.add_argument(
         "--max-height-ratio",
@@ -775,6 +877,8 @@ def parse_args() -> argparse.Namespace:
         help="Filter likely adults/near-camera subjects by bbox/frame area.",
     )
     parser.add_argument("--limit-videos", default=None, type=int, help="Limit number of videos.")
+    parser.add_argument("--num-shards", default=1, type=int, help="Split videos across workers.")
+    parser.add_argument("--shard-index", default=0, type=int, help="Current worker shard index.")
     parser.add_argument("--max-seconds", default=None, type=float, help="Debug limit per video.")
     parser.add_argument("--make-clips", action="store_true", help="Cut original-audio clips.")
     return parser.parse_args()
@@ -786,6 +890,8 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     videos = find_videos(args.input)
+    if args.num_shards > 1:
+        videos = [video for i, video in enumerate(videos) if i % args.num_shards == args.shard_index]
     if args.limit_videos:
         videos = videos[: args.limit_videos]
     if not videos:
@@ -805,6 +911,8 @@ def main() -> None:
             max_seconds=args.max_seconds,
             max_height_ratio=args.max_height_ratio,
             max_area_ratio=args.max_area_ratio,
+            device=args.device,
+            yolo_batch=args.yolo_batch,
         )
         raw_track_count = len(tracks)
         frame_diag = math.hypot(info["width"], info["height"]) or 1.0
