@@ -79,6 +79,9 @@ def empty_identity(message: str) -> dict[str, Any]:
     return {
         "identity_candidate": "",
         "identity_class": "",
+        "identity_debug_candidate": "",
+        "identity_debug_class": "",
+        "identity_debug_child_key": "",
         "identity_confidence": "",
         "identity_score": "",
         "identity_evidence": message,
@@ -181,6 +184,9 @@ def enrich_moments_from_tracks(moments: list[dict[str, str]], track_identity: li
                 {
                     "identity_candidate": "",
                     "identity_class": "",
+                    "identity_debug_candidate": "",
+                    "identity_debug_class": "",
+                    "identity_debug_child_key": "",
                     "identity_confidence": "low",
                     "identity_score": "",
                     "identity_evidence": "No track-level identity result; keep anonymous for parent-facing use.",
@@ -192,6 +198,9 @@ def enrich_moments_from_tracks(moments: list[dict[str, str]], track_identity: li
                 {
                     "identity_candidate": identity.get("child_name", ""),
                     "identity_class": identity.get("class_name", ""),
+                    "identity_debug_candidate": identity.get("child_name", ""),
+                    "identity_debug_class": identity.get("class_name", ""),
+                    "identity_debug_child_key": identity.get("child_key", ""),
                     "identity_confidence": "high",
                     "identity_score": identity.get("score", ""),
                     "identity_evidence": identity.get("evidence", ""),
@@ -200,10 +209,14 @@ def enrich_moments_from_tracks(moments: list[dict[str, str]], track_identity: li
             )
         else:
             candidate = identity.get("candidate_child_name", "")
+            candidate_class = identity.get("candidate_class_name", "")
             updated.update(
                 {
                     "identity_candidate": "",
                     "identity_class": "",
+                    "identity_debug_candidate": candidate,
+                    "identity_debug_class": candidate_class,
+                    "identity_debug_child_key": identity.get("candidate_child_key", ""),
                     "identity_confidence": identity.get("confidence", "low") or "low",
                     "identity_score": identity.get("score", ""),
                     "identity_evidence": (
@@ -277,6 +290,9 @@ def main() -> None:
     for field in [
         "identity_candidate",
         "identity_class",
+        "identity_debug_candidate",
+        "identity_debug_class",
+        "identity_debug_child_key",
         "identity_confidence",
         "identity_score",
         "identity_evidence",

@@ -11,6 +11,8 @@ import numpy as np
 
 from identity_features import (
     MultiFeatureExtractor,
+    clothing_attributes,
+    crop_quality,
     find_images,
     imread_unicode,
     imwrite_unicode,
@@ -45,6 +47,8 @@ def build_gallery(face_dir: Path, output_dir: Path, extractor: MultiFeatureExtra
             crop_name = f"{class_name}-{child_name}-{crop_type}-{index}.jpg"
             crop_path = crop_dir / crop_name
             imwrite_unicode(crop_path, crop)
+            quality = crop_quality(crop)
+            attrs = clothing_attributes(crop)
             images.append(crop)
             rows.append(
                 {
@@ -57,6 +61,8 @@ def build_gallery(face_dir: Path, output_dir: Path, extractor: MultiFeatureExtra
                     "crop_path": str(crop_path),
                     "width": int(crop.shape[1]),
                     "height": int(crop.shape[0]),
+                    **quality,
+                    **attrs,
                 }
             )
 
@@ -72,11 +78,70 @@ def build_gallery(face_dir: Path, output_dir: Path, extractor: MultiFeatureExtra
         child_names=np.array([row["child_name"] for row in rows], dtype=object),
         crop_types=np.array([row["crop_type"] for row in rows], dtype=object),
         crop_paths=np.array([row["crop_path"] for row in rows], dtype=object),
+        quality_score=np.array([row["quality_score"] for row in rows], dtype=np.float32),
+        sharpness=np.array([row["sharpness"] for row in rows], dtype=np.float32),
+        contrast=np.array([row["contrast"] for row in rows], dtype=np.float32),
+        edge_density=np.array([row["edge_density"] for row in rows], dtype=np.float32),
+        saturation=np.array([row["saturation"] for row in rows], dtype=np.float32),
+        visible_ratio=np.array([row["visible_ratio"] for row in rows], dtype=np.float32),
+        attr_white=np.array([row["attr_white"] for row in rows], dtype=np.float32),
+        attr_black=np.array([row["attr_black"] for row in rows], dtype=np.float32),
+        attr_gray=np.array([row["attr_gray"] for row in rows], dtype=np.float32),
+        attr_red=np.array([row["attr_red"] for row in rows], dtype=np.float32),
+        attr_orange=np.array([row["attr_orange"] for row in rows], dtype=np.float32),
+        attr_yellow=np.array([row["attr_yellow"] for row in rows], dtype=np.float32),
+        attr_green=np.array([row["attr_green"] for row in rows], dtype=np.float32),
+        attr_cyan=np.array([row["attr_cyan"] for row in rows], dtype=np.float32),
+        attr_blue=np.array([row["attr_blue"] for row in rows], dtype=np.float32),
+        attr_purple=np.array([row["attr_purple"] for row in rows], dtype=np.float32),
+        attr_pink=np.array([row["attr_pink"] for row in rows], dtype=np.float32),
+        dominant_color=np.array([row["dominant_color"] for row in rows], dtype=np.float32),
+        mean_saturation=np.array([row["mean_saturation"] for row in rows], dtype=np.float32),
+        mean_value=np.array([row["mean_value"] for row in rows], dtype=np.float32),
+        stripe_score=np.array([row["stripe_score"] for row in rows], dtype=np.float32),
+        stripe_periodicity=np.array([row["stripe_periodicity"] for row in rows], dtype=np.float32),
+        stripe_edge_density=np.array([row["stripe_edge_density"] for row in rows], dtype=np.float32),
+        bw_balance=np.array([row["bw_balance"] for row in rows], dtype=np.float32),
     )
+    fields = [
+        "feature_index",
+        "child_key",
+        "class_name",
+        "child_name",
+        "crop_type",
+        "source_photo",
+        "crop_path",
+        "width",
+        "height",
+        "quality_score",
+        "sharpness",
+        "contrast",
+        "edge_density",
+        "saturation",
+        "visible_ratio",
+        "attr_white",
+        "attr_black",
+        "attr_gray",
+        "attr_red",
+        "attr_orange",
+        "attr_yellow",
+        "attr_green",
+        "attr_cyan",
+        "attr_blue",
+        "attr_purple",
+        "attr_pink",
+        "dominant_color",
+        "mean_saturation",
+        "mean_value",
+        "stripe_score",
+        "stripe_periodicity",
+        "stripe_edge_density",
+        "bw_balance",
+    ]
     write_csv(
         output_dir / "identity_gallery.csv",
         rows,
-        ["feature_index", "child_key", "class_name", "child_name", "crop_type", "source_photo", "crop_path", "width", "height"],
+        fields,
     )
     children = sorted({row["child_key"] for row in rows})
     return {

@@ -149,6 +149,156 @@ def stripe_feature(image: np.ndarray) -> np.ndarray:
     return feat / max(float(denom), 1e-6)
 
 
+def crop_quality(image: np.ndarray) -> dict[str, float]:
+    h, w = image.shape[:2]
+    if h <= 0 or w <= 0:
+        return {
+            "quality_score": 0.0,
+            "sharpness": 0.0,
+            "contrast": 0.0,
+            "edge_density": 0.0,
+            "saturation": 0.0,
+            "visible_ratio": 0.0,
+        }
+    resized = _safe_resize(image, (128, 128))
+    gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(resized, cv2.COLOR_BGR2HSV)
+    sharpness = float(cv2.Laplacian(gray, cv2.CV_32F).var())
+    contrast = float(gray.std())
+    edges = cv2.Canny(gray, 50, 150)
+    edge_density = float((edges > 0).mean())
+    saturation = float(hsv[:, :, 1].mean())
+    value = hsv[:, :, 2]
+    non_blank = (value > 18) & (value < 245)
+    visible_ratio = float(non_blank.mean())
+    size_score = min(1.0, (h * w) / float(64 * 64))
+    sharp_score = min(1.0, sharpness / 140.0)
+    contrast_score = min(1.0, contrast / 42.0)
+    edge_score = min(1.0, edge_density / 0.13)
+    sat_score = min(1.0, saturation / 85.0)
+    quality = (
+        0.22 * size_score
+        + 0.24 * sharp_score
+        + 0.20 * contrast_score
+        + 0.18 * edge_score
+        + 0.08 * sat_score
+        + 0.08 * visible_ratio
+    )
+    return {
+        "quality_score": round(float(quality), 4),
+        "sharpness": round(sharpness, 4),
+        "contrast": round(contrast, 4),
+        "edge_density": round(edge_density, 4),
+        "saturation": round(saturation, 4),
+        "visible_ratio": round(visible_ratio, 4),
+    }
+
+
+def clothing_attributes(image: np.ndarray) -> dict[str, float]:
+    resized = _safe_resize(image, (128, 128))
+    hsv = cv2.cvtColor(resized, cv2.COLOR_BGR2HSV)
+    gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+    h = hsv[:, :, 0].astype(np.float32)
+    s = hsv[:, :, 1].astype(np.float32)
+    v = hsv[:, :, 2].astype(np.float32)
+    chroma = s > 45
+    white = (s < 45) & (v > 170)
+    black = v < 70
+    grayish = (s < 45) & (v >= 70) & (v <= 170)
+    red = chroma & ((h < 10) | (h >= 170))
+    orange = chroma & (h >= 10) & (h < 24)
+    yellow = chroma & (h >= 24) & (h < 38)
+    green = chroma & (h >= 38) & (h < 86)
+    cyan = chroma & (h >= 86) & (h < 102)
+    blue = chroma & (h >= 102) & (h < 132)
+    purple = chroma & (h >= 132) & (h < 160)
+    pink = chroma & (h >= 160) & (h < 170)
+    color_bins = np.array(
+        [
+            white.mean(),
+            black.mean(),
+            grayish.mean(),
+            red.mean(),
+            orange.mean(),
+            yellow.mean(),
+            green.mean(),
+            cyan.mean(),
+            blue.mean(),
+            purple.mean(),
+            pink.mean(),
+        ],
+        dtype=np.float32,
+    )
+    row_profile = gray.mean(axis=1).astype(np.float32)
+    col_profile = gray.mean(axis=0).astype(np.float32)
+    row_signal = row_profile - row_profile.mean()
+    col_signal = col_profile - col_profile.mean()
+    row_fft = np.abs(np.fft.rfft(row_signal))[2:18]
+    col_fft = np.abs(np.fft.rfft(col_signal))[2:18]
+    total_profile_energy = float(np.abs(row_signal).sum() + np.abs(col_signal).sum() + 1e-6)
+    periodic_energy = float(row_fft.max(initial=0.0) + col_fft.max(initial=0.0))
+    periodic_score = min(1.0, periodic_energy / (total_profile_energy * 0.36 + 1e-6))
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    mag, angle = cv2.cartToPolar(gx, gy, angleInDegrees=True)
+    angle = np.mod(angle, 180.0)
+    strong = mag > max(12.0, float(np.percentile(mag, 72)))
+    if np.any(strong):
+        angle_bins = np.minimum(17, (angle[strong] / 10.0).astype(np.int32))
+        weights = mag[strong].astype(np.float32)
+        angle_hist = np.bincount(angle_bins.reshape(-1), weights=weights.reshape(-1), minlength=18).astype(np.float32)
+        orientation_peak = float(angle_hist.max(initial=0.0) / max(float(angle_hist.sum()), 1e-6))
+    else:
+        orientation_peak = 0.0
+    bw_balance = min(float(white.mean()), float(black.mean())) * 2.0
+    stripe_score = min(1.0, 0.58 * periodic_score + 0.30 * orientation_peak + 0.12 * bw_balance)
+    dominant = int(color_bins.argmax())
+    attrs = {
+        "attr_white": float(color_bins[0]),
+        "attr_black": float(color_bins[1]),
+        "attr_gray": float(color_bins[2]),
+        "attr_red": float(color_bins[3]),
+        "attr_orange": float(color_bins[4]),
+        "attr_yellow": float(color_bins[5]),
+        "attr_green": float(color_bins[6]),
+        "attr_cyan": float(color_bins[7]),
+        "attr_blue": float(color_bins[8]),
+        "attr_purple": float(color_bins[9]),
+        "attr_pink": float(color_bins[10]),
+        "dominant_color": float(dominant),
+        "mean_saturation": float(s.mean()),
+        "mean_value": float(v.mean()),
+        "stripe_score": float(stripe_score),
+        "stripe_periodicity": float(periodic_score),
+        "stripe_edge_density": float(orientation_peak),
+        "bw_balance": float(bw_balance),
+    }
+    return {key: round(value, 4) for key, value in attrs.items()}
+
+
+def clothing_vector(attrs: dict[str, float]) -> np.ndarray:
+    keys = [
+        "attr_white",
+        "attr_black",
+        "attr_gray",
+        "attr_red",
+        "attr_orange",
+        "attr_yellow",
+        "attr_green",
+        "attr_cyan",
+        "attr_blue",
+        "attr_purple",
+        "attr_pink",
+    ]
+    return np.array([float(attrs.get(key, 0.0)) for key in keys], dtype=np.float32)
+
+
+def clothing_color_distance(a: dict[str, float], b: dict[str, float]) -> float:
+    av = clothing_vector(a)
+    bv = clothing_vector(b)
+    return float(np.linalg.norm(av - bv))
+
+
 def local_feature(image: np.ndarray) -> np.ndarray:
     return np.concatenate([hsv_feature(image), lbp_feature(image), stripe_feature(image)]).astype(np.float32)
 

@@ -89,6 +89,8 @@ function normalizeMoment(row, index) {
   const score = Number(row.score || 0);
   const identityCandidate = row.identity_candidate || "";
   const identityConfidence = row.identity_confidence || "";
+  const identityDebugCandidate = row.identity_debug_candidate || "";
+  const identityDebugClass = row.identity_debug_class || "";
   return {
     id: `${row.anonymous_child_id}-${row.start_sec}-${index}`,
     video: row.video,
@@ -114,6 +116,9 @@ function normalizeMoment(row, index) {
     notes: row.notes,
     identityCandidate,
     identityClass: row.identity_class || "",
+    identityDebugCandidate,
+    identityDebugClass,
+    identityDebugChildKey: row.identity_debug_child_key || rosterKey(identityDebugClass, identityDebugCandidate),
     identityConfidence,
     identityScore: Number(row.identity_score || 0),
     identityEvidence: row.identity_evidence || "",
@@ -123,11 +128,12 @@ function normalizeMoment(row, index) {
 }
 
 async function loadData() {
-  const preferredCsv = await fetch("/outputs/moments_identity_propagated.csv").catch(() => null);
+  const cacheBust = `?v=${Date.now()}`;
+  const preferredCsv = await fetch(`/outputs/moments_identity_propagated.csv${cacheBust}`).catch(() => null);
   const [fallbackCsv, rosterResponse, summaryResponse] = await Promise.all([
-    preferredCsv && preferredCsv.ok ? Promise.resolve(preferredCsv) : fetch("/outputs/moments.csv"),
-    fetch("/outputs/roster.csv").catch(() => null),
-    fetch("/outputs/summary.json").catch(() => null),
+    preferredCsv && preferredCsv.ok ? Promise.resolve(preferredCsv) : fetch(`/outputs/moments.csv${cacheBust}`),
+    fetch(`/outputs/roster.csv${cacheBust}`).catch(() => null),
+    fetch(`/outputs/summary.json${cacheBust}`).catch(() => null),
   ]);
   if (!fallbackCsv.ok) {
     throw new Error("没有找到 outputs/moments.csv，请先运行分析脚本。");
@@ -176,6 +182,12 @@ function childKey(moment) {
   return rosterKey(moment.identityClass, moment.identityCandidate);
 }
 
+function candidateChildKey(moment) {
+  if (childKey(moment)) return childKey(moment);
+  if (!moment.identityDebugCandidate || !moment.identityDebugClass) return "";
+  return rosterKey(moment.identityDebugClass, moment.identityDebugCandidate);
+}
+
 function autoChildKey(moment) {
   if (!moment.identityCandidate || moment.identityConfidence !== "high") return "";
   return rosterKey(moment.identityClass, moment.identityCandidate);
@@ -198,9 +210,9 @@ function identityEvidenceText(moment) {
 }
 
 function childLabel(child) {
-  return child.count
-    ? `${child.name} · ${child.className} · ${child.count} 个片段`
-    : `${child.name} · ${child.className} · 未确认片段`;
+  if (child.count) return `${child.name} · ${child.className} · ${child.count} 个高置信片段`;
+  if (child.candidateCount) return `${child.name} · ${child.className} · 0 个高置信 / ${child.candidateCount} 个未确认候选`;
+  return `${child.name} · ${child.className} · 暂无候选`;
 }
 
 function selectedRosterChild() {
@@ -219,10 +231,22 @@ function populateChildFilter() {
     if (!key) return;
     counts.set(key, (counts.get(key) || 0) + 1);
   });
+  const candidateCounts = new Map();
+  state.moments.forEach((moment) => {
+    if (selectedVideo && moment.videoName !== selectedVideo) return;
+    const key = candidateChildKey(moment);
+    if (!key) return;
+    candidateCounts.set(key, (candidateCounts.get(key) || 0) + 1);
+  });
 
-  const children = state.roster.map((child) => ({ ...child, count: counts.get(child.key) || 0 })).sort((a, b) =>
-    a.name.localeCompare(b.name, "zh-CN") || a.className.localeCompare(b.className, "zh-CN")
-  );
+  const children = state.roster
+    .map((child) => ({ ...child, count: counts.get(child.key) || 0, candidateCount: candidateCounts.get(child.key) || 0 }))
+    .sort((a, b) =>
+      b.count - a.count ||
+      b.candidateCount - a.candidateCount ||
+      a.name.localeCompare(b.name, "zh-CN") ||
+      a.className.localeCompare(b.className, "zh-CN")
+    );
   $("childFilter").innerHTML = [
     '<option value="">请选择儿童</option>',
     ...children.map((child) => `<option value="${child.key}">${childLabel(child)}</option>`),
@@ -239,13 +263,13 @@ function childPreviewRows() {
   const selectedChild = $("childFilter").value;
   if (selectedChild) {
     return state.moments
-      .filter((moment) => childKey(moment) === selectedChild)
+      .filter((moment) => childKey(moment) === selectedChild || candidateChildKey(moment) === selectedChild)
       .sort((a, b) => b.score - a.score);
   }
   const bestByChild = new Map();
   state.moments.forEach((moment) => {
     if (selectedVideo && moment.videoName !== selectedVideo) return;
-    const key = childKey(moment);
+    const key = childKey(moment) || candidateChildKey(moment);
     if (!key) return;
     const previous = bestByChild.get(key);
     if (!previous || moment.score > previous.score) {
@@ -269,14 +293,17 @@ function renderChildPreviews() {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "child-preview";
-    button.setAttribute("aria-pressed", String(childKey(moment) === selected));
+    const previewKey = childKey(moment) || candidateChildKey(moment);
+    const previewName = moment.identityCandidate || moment.identityDebugCandidate || moment.personClusterId;
+    const previewClass = moment.identityClass || moment.identityDebugClass || "";
+    button.setAttribute("aria-pressed", String(previewKey === selected));
     button.innerHTML = `
-      <img src="${isChildPicker ? moment.rosterFaceUrl : moment.thumbnailUrl}" alt="${moment.identityCandidate || moment.personClusterId} 预览" />
-      <strong>${isChildPicker ? moment.identityCandidate : moment.socialBehavior}</strong>
-      <span>${isChildPicker ? `${moment.identityClass} · ${moment.score.toFixed(2)}` : `${formatTime(moment.startSec)} · ${moment.personClusterId}`}</span>
+      <img src="${isChildPicker ? rosterFaceUrl(previewClass, previewName) : moment.thumbnailUrl}" alt="${previewName} 预览" />
+      <strong>${isChildPicker ? previewName : moment.socialBehavior}</strong>
+      <span>${isChildPicker ? `${previewClass} · ${moment.identityConfidence || "low"} · ${moment.score.toFixed(2)}` : `${formatTime(moment.startSec)} · ${moment.personClusterId}`}</span>
     `;
     button.addEventListener("click", () => {
-      $("childFilter").value = childKey(moment);
+      $("childFilter").value = previewKey;
       selectMoment(moment, false);
     });
     container.appendChild(button);
@@ -305,7 +332,7 @@ function filteredMoments() {
   const rows = state.moments.filter((moment) => {
     if (video && moment.videoName !== video) return false;
     if (child && childKey(moment) !== child) {
-      if (!showCandidatePool || childKey(moment)) return false;
+      if (!showCandidatePool || candidateChildKey(moment) !== child) return false;
     }
     if (dimension && moment.primaryDimensionName !== dimension) return false;
     if (behavior && moment.socialBehavior !== behavior) return false;
@@ -315,7 +342,8 @@ function filteredMoments() {
       !String(moment.trackId).includes(trackSearch) &&
       !moment.personClusterId.toLowerCase().includes(trackSearch.toLowerCase()) &&
       !moment.sourceTrackIds.includes(trackSearch) &&
-      !moment.identityCandidate.toLowerCase().includes(trackSearch.toLowerCase())
+      !moment.identityCandidate.toLowerCase().includes(trackSearch.toLowerCase()) &&
+      !moment.identityDebugCandidate.toLowerCase().includes(trackSearch.toLowerCase())
     ) {
       return false;
     }
@@ -333,7 +361,8 @@ function momentsForSelectedChild() {
   const child = $("childFilter").value;
   const video = $("videoFilter").value;
   if (child) {
-    return state.moments.filter((moment) => childKey(moment) === child);
+    const showCandidatePool = Boolean($("candidatePoolToggle")?.checked);
+    return state.moments.filter((moment) => childKey(moment) === child || (showCandidatePool && candidateChildKey(moment) === child));
   }
   if (video) {
     return state.moments.filter((moment) => moment.videoName === video);
