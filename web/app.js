@@ -60,6 +60,8 @@ function parseCsv(text) {
 function normalizeMoment(row, index) {
   const videoName = basename(row.video);
   const score = Number(row.score || 0);
+  const identityCandidate = row.identity_candidate || "";
+  const identityConfidence = row.identity_confidence || "";
   return {
     id: `${row.anonymous_child_id}-${row.start_sec}-${index}`,
     video: row.video,
@@ -83,6 +85,12 @@ function normalizeMoment(row, index) {
     thumbnailUrl: assetUrl(row.thumbnail, "thumbnails"),
     clipUrl: assetUrl(row.clip, "clips"),
     notes: row.notes,
+    identityCandidate,
+    identityClass: row.identity_class || "",
+    identityConfidence,
+    identityScore: Number(row.identity_score || 0),
+    identityEvidence: row.identity_evidence || "",
+    identityMethod: row.identity_method || "",
   };
 }
 
@@ -128,8 +136,16 @@ function childKey(moment) {
   return `${moment.videoName}::${moment.personClusterId}`;
 }
 
+function identityLabel(moment) {
+  if (!moment.identityCandidate || moment.identityConfidence === "low") return "";
+  const level = moment.identityConfidence === "high" ? "高" : "中";
+  return `疑似 ${moment.identityCandidate}(${level})`;
+}
+
 function childLabel(moment, selectedVideo) {
-  return selectedVideo ? moment.personClusterId : `${moment.personClusterId} · ${moment.videoLabel}`;
+  const identity = identityLabel(moment);
+  const child = identity ? `${identity} / ${moment.personClusterId}` : moment.personClusterId;
+  return selectedVideo ? child : `${child} · ${moment.videoLabel}`;
 }
 
 function populateChildFilter() {
@@ -192,7 +208,7 @@ function renderChildPreviews() {
     button.setAttribute("aria-pressed", String(childKey(moment) === selected));
     button.innerHTML = `
       <img src="${moment.thumbnailUrl}" alt="${moment.personClusterId} 快照" />
-      <strong>${moment.personClusterId}</strong>
+      <strong>${identityLabel(moment) || moment.personClusterId}</strong>
       <span>${moment.socialBehavior} · ${moment.score.toFixed(2)}</span>
     `;
     button.addEventListener("click", () => {
@@ -231,7 +247,8 @@ function filteredMoments() {
       trackSearch &&
       !String(moment.trackId).includes(trackSearch) &&
       !moment.personClusterId.toLowerCase().includes(trackSearch.toLowerCase()) &&
-      !moment.sourceTrackIds.includes(trackSearch)
+      !moment.sourceTrackIds.includes(trackSearch) &&
+      !moment.identityCandidate.toLowerCase().includes(trackSearch.toLowerCase())
     ) {
       return false;
     }
@@ -277,14 +294,14 @@ function renderChildSummary() {
   const behaviorText = summarizeBehaviors(rows);
 
   $("childSummaryName").textContent = selected
-    ? `${selected.personClusterId} · ${selected.videoLabel}`
+    ? `${identityLabel(selected) || selected.personClusterId} · ${selected.videoLabel}`
     : $("videoFilter").value
       ? `当前视频全部儿童`
       : "全部儿童";
   $("childSummaryMoments").textContent = child ? rows.length : filteredCount;
   $("childSummaryBehaviors").textContent = behaviorText;
   $("childSummaryText").textContent = selected
-    ? `已筛选 ${selected.personClusterId} 的专属片段。该匿名儿童由原始 Track ${selected.sourceTrackIds || selected.trackId} 合并而来；下方每张卡片给出一个候选社会行为，并用文字解释为什么这段适合作为观察素材。`
+    ? `已筛选 ${selected.personClusterId} 的专属片段。${selected.identityCandidate ? `${identityLabel(selected)}，${selected.identityEvidence}。` : "当前没有可靠姓名候选。"} 该匿名儿童由原始 Track ${selected.sourceTrackIds || selected.trackId} 合并而来；下方每张卡片给出一个候选社会行为，并用文字解释为什么这段适合作为观察素材。`
     : "选择某个匿名儿童后，下方只展示该儿童的候选片段，并保留每段的社会行为解释与原始 Track 追溯。";
   renderChildPreviews();
 }
@@ -331,10 +348,10 @@ function renderMoments() {
 
     img.src = moment.thumbnailUrl;
     img.alt = `${moment.videoLabel} Track ${moment.trackId} 缩略图`;
-    title.textContent = `${moment.personClusterId}`;
+    title.textContent = identityLabel(moment) || `${moment.personClusterId}`;
     tag.textContent = moment.socialBehavior;
     time.textContent = `${formatTime(moment.startSec)} - ${formatTime(moment.endSec)} · ${moment.durationSec.toFixed(1)}s`;
-    desc.textContent = moment.socialDescription || moment.description;
+    desc.textContent = [moment.identityEvidence, moment.socialDescription || moment.description].filter(Boolean).join("；");
     badge.textContent = moment.score.toFixed(2);
     button.addEventListener("click", () => selectMoment(moment));
     card.dataset.selected = state.selected?.id === moment.id ? "true" : "false";
@@ -344,11 +361,13 @@ function renderMoments() {
 
 function selectMoment(moment, shouldScroll = true) {
   state.selected = moment;
-  $("detailTitle").textContent = `${moment.personClusterId} · ${moment.socialBehavior}`;
-  $("detailDescription").textContent = moment.socialDescription || moment.description || moment.notes || "";
+  $("detailTitle").textContent = `${identityLabel(moment) || moment.personClusterId} · ${moment.socialBehavior}`;
+  $("detailDescription").textContent = [moment.identityEvidence, moment.socialDescription || moment.description || moment.notes || ""].filter(Boolean).join("；");
   $("detailVideoName").textContent = moment.videoName;
   $("detailTime").textContent = `${formatTime(moment.startSec)} - ${formatTime(moment.endSec)}`;
-  $("detailTrack").textContent = `匿名儿童 ${moment.personClusterId}`;
+  $("detailTrack").textContent = moment.identityCandidate
+    ? `${identityLabel(moment)} / 匿名 ${moment.personClusterId}`
+    : `匿名儿童 ${moment.personClusterId}`;
   $("detailSources").textContent = moment.sourceTrackIds || `Track ${moment.trackId}`;
   $("detailBehavior").textContent = `${moment.socialBehavior} · ${moment.primaryDimensionName}`;
   $("detailScore").textContent = moment.score.toFixed(4);
