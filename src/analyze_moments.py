@@ -15,6 +15,17 @@ import imageio_ffmpeg
 import numpy as np
 from ultralytics import YOLO
 
+from video_quality import (
+    AccurateFrameReader,
+    SafeVideoPath,
+    bbox_target_quality,
+    crop_bbox,
+    cut_accurate_clip,
+    frame_quality,
+    normalized_motion,
+    visual_quality_score,
+)
+
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".m4v"}
 DEVELOPMENT_DIMENSIONS = {
@@ -36,6 +47,10 @@ class Detection:
     center: tuple[float, float]
     area_ratio: float
     sharpness: float
+    visual_quality: float
+    target_quality: float
+    decode_valid: bool
+    reject_reasons: list[str]
     appearance: list[float]
 
 
@@ -242,53 +257,60 @@ def iter_sampled_frame_batches_ffmpeg(
     if width <= 0 or height <= 0:
         return
 
-    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-    cmd = [
-        ffmpeg,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-hwaccel",
-        "cuda",
-        "-i",
-        str(video_path),
-    ]
-    if max_seconds:
-        cmd += ["-t", f"{max_seconds:.3f}"]
-    cmd += [
-        "-vf",
-        f"fps={sample_fps}",
-        "-pix_fmt",
-        "bgr24",
-        "-f",
-        "rawvideo",
-        "pipe:1",
-    ]
     frame_size = width * height * 3
-    proc: subprocess.Popen[bytes] | None = None
-    try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        assert proc.stdout is not None
-        sample_index = 0
-        batch: list[tuple[int, float, np.ndarray]] = []
-        while True:
-            raw = proc.stdout.read(frame_size)
-            if len(raw) != frame_size:
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+
+    with SafeVideoPath(video_path) as safe_video_path:
+        for hwaccel_args in (["-hwaccel", "cuda"], []):
+            cmd = [
+                ffmpeg,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                *hwaccel_args,
+                "-i",
+                str(safe_video_path),
+            ]
+            if max_seconds:
+                cmd += ["-t", f"{max_seconds:.3f}"]
+            cmd += [
+                "-vf",
+                f"fps={sample_fps}",
+                "-pix_fmt",
+                "bgr24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ]
+            proc: subprocess.Popen[bytes] | None = None
+            yielded = False
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                assert proc.stdout is not None
+                sample_index = 0
+                batch: list[tuple[int, float, np.ndarray]] = []
+                while True:
+                    raw = proc.stdout.read(frame_size)
+                    if len(raw) != frame_size:
+                        break
+                    t = sample_index / sample_fps
+                    frame = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 3)).copy()
+                    batch.append((int(round(t * source_fps)), t, frame))
+                    sample_index += 1
+                    if len(batch) >= batch_size:
+                        yielded = True
+                        yield batch
+                        batch = []
+                if batch:
+                    yielded = True
+                    yield batch
+                proc.stdout.close()
+                proc.wait(timeout=10)
+            except Exception:
+                if proc is not None:
+                    proc.kill()
+            if yielded:
                 break
-            t = sample_index / sample_fps
-            frame = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 3)).copy()
-            batch.append((int(round(t * source_fps)), t, frame))
-            sample_index += 1
-            if len(batch) >= batch_size:
-                yield batch
-                batch = []
-        if batch:
-            yield batch
-        proc.stdout.close()
-        proc.wait(timeout=10)
-    except Exception:
-        if proc is not None:
-            proc.kill()
 
 
 def assign_detection_to_track(
@@ -338,6 +360,8 @@ def detect_tracks(
     active_track_ids: list[int] = []
     next_track_id = 1
     processed = 0
+    invalid_decode_frames = 0
+    low_quality_targets = 0
     frame_diag = math.hypot(info["width"], info["height"]) or 1.0
     frame_batches = iter_sampled_frame_batches_ffmpeg(video_path, info, sample_fps, max_seconds, yolo_batch)
     for batch in frame_batches:
@@ -353,6 +377,11 @@ def detect_tracks(
         )
         for (frame_index, t, frame), result in zip(batch, results):
             detections: list[Detection] = []
+            whole_frame_quality = frame_quality(frame)
+            if not whole_frame_quality.decode_valid:
+                invalid_decode_frames += 1
+                processed += 1
+                continue
             active_track_ids = [
                 track_id
                 for track_id in active_track_ids
@@ -370,11 +399,17 @@ def detect_tracks(
                 x1, y1, x2, y2 = bbox
                 height_ratio = max(0.0, (y2 - y1) / float(height))
                 area_ratio = max(0.0, (x2 - x1) * (y2 - y1) / frame_area)
+                crop = crop_bbox(frame, bbox, pad_ratio=0.02)
+                crop_quality = frame_quality(crop) if crop is not None else None
+                target_quality = bbox_target_quality(bbox, width, height, crop_quality)
                 if (
                     area_ratio < 0.001
                     or area_ratio > max_area_ratio
                     or height_ratio > max_height_ratio
                 ):
+                    continue
+                if target_quality.score < 0.26 or "target_crop_low_quality" in target_quality.reasons:
+                    low_quality_targets += 1
                     continue
                 det = Detection(
                     t=t,
@@ -384,6 +419,10 @@ def detect_tracks(
                     center=((x1 + x2) / 2.0, (y1 + y2) / 2.0),
                     area_ratio=float(area_ratio),
                     sharpness=crop_sharpness(frame, bbox),
+                    visual_quality=visual_quality_score(whole_frame_quality),
+                    target_quality=target_quality.score,
+                    decode_valid=whole_frame_quality.decode_valid,
+                    reject_reasons=list(target_quality.reasons),
                     appearance=crop_appearance(frame, bbox),
                 )
                 detections.append(det)
@@ -400,6 +439,9 @@ def detect_tracks(
 
     info["sample_fps"] = sample_fps
     info["processed_frames"] = processed
+    info["invalid_decode_frames"] = invalid_decode_frames
+    info["decode_valid_ratio"] = round(float((processed - invalid_decode_frames) / max(1, processed)), 4)
+    info["low_quality_targets_filtered"] = low_quality_targets
     info["tracking_mode"] = "batched_predict_light_reid"
     info["yolo_batch"] = yolo_batch
     info["child_filter"] = {
@@ -669,6 +711,9 @@ def score_windows(
     moments: list[dict[str, Any]] = []
     window = 12.0
     step = 4.0
+    min_decode_valid_ratio = 0.80
+    min_target_quality = 0.52
+    min_visual_quality = 0.45
 
     for track_id, track in tracks.items():
         if len(track.detections) < 4 or track.duration < 4:
@@ -680,22 +725,56 @@ def score_windows(
             if len(dets) < 4:
                 start += step
                 continue
-            coverage = len(dets) / max(1.0, (end - start) * info["sample_fps"])
-            motion = track.movement_px(start, end)
-            motion_norm = min(1.0, motion / (frame_diag * 0.65))
-            clarity = min(1.0, float(np.mean([d.sharpness for d in dets])) / 280.0)
+            valid_dets = [det for det in dets if det.decode_valid]
+            expected_samples = max(1.0, (end - start) * info["sample_fps"])
+            decode_valid_ratio = len(valid_dets) / max(1, len(dets))
+            coverage = min(1.0, len(valid_dets) / expected_samples)
+            points = [det.center for det in valid_dets]
+            motion_norm, jump_penalty = normalized_motion(points, frame_diag)
+            visual_quality = float(np.mean([d.visual_quality for d in valid_dets])) if valid_dets else 0.0
+            target_quality = float(np.mean([d.target_quality for d in valid_dets])) if valid_dets else 0.0
+            clarity_raw = float(np.mean([d.sharpness for d in valid_dets])) if valid_dets else 0.0
+            clarity = min(1.0, max(0.0, (clarity_raw - 80.0) / 620.0)) * visual_quality
             confidence = float(np.mean([d.conf for d in dets]))
             context = social_context(track_id, dets, tracks, start, end, frame_diag)
             interaction_norm = float(context["nearby_ratio"])
+            nearby_unique = int(context["nearby_unique_children"])
+            midrange_unique = int(context["midrange_unique_children"])
+            approach_events = int(context["approach_events"])
             stability = min(1.0, coverage)
-            score = (
-                0.35 * motion_norm
-                + 0.25 * interaction_norm
-                + 0.20 * clarity
-                + 0.15 * confidence
-                + 0.05 * stability
+            interaction_quality = min(
+                1.0,
+                0.55 * interaction_norm
+                + 0.18 * min(1.0, float(nearby_unique) / 2.0)
+                + 0.17 * min(1.0, float(approach_events) / 2.0)
+                + 0.10 * min(1.0, float(context["group_size_estimate"]) / 4.0),
             )
-            if score < 0.22:
+            interaction_evidence = min(
+                1.0,
+                0.42 * interaction_norm
+                + 0.28 * min(1.0, float(approach_events) / 2.0)
+                + 0.18 * min(1.0, float(nearby_unique) / 2.0)
+                + 0.12 * min(1.0, motion_norm / 0.45),
+            )
+            meaningful_social = (
+                approach_events > 0
+                or (nearby_unique >= 1 and interaction_norm >= 0.42 and motion_norm >= 0.18)
+                or (nearby_unique >= 2 and interaction_norm >= 0.55)
+            )
+            reject_reasons: list[str] = []
+            if decode_valid_ratio < min_decode_valid_ratio:
+                reject_reasons.append("low_decode_valid_ratio")
+            if coverage < 0.50:
+                reject_reasons.append("low_valid_frame_coverage")
+            if target_quality < min_target_quality:
+                reject_reasons.append("low_target_quality")
+            if visual_quality < min_visual_quality:
+                reject_reasons.append("low_visual_quality")
+            if jump_penalty > 0.45:
+                reject_reasons.append("tracking_jump")
+            if not meaningful_social:
+                reject_reasons.append("weak_social_evidence")
+            if reject_reasons:
                 start += step
                 continue
             primary, secondary, description = dimension_for_window(
@@ -704,7 +783,23 @@ def score_windows(
             social_label, social_description, social_tags = social_behavior_for_window(
                 context, motion_norm, stability
             )
-            mid_det = dets[len(dets) // 2]
+            score = (
+                0.16 * visual_quality
+                + 0.24 * target_quality
+                + 0.38 * interaction_evidence
+                + 0.14 * min(1.0, motion_norm / 0.55)
+                + 0.08 * stability
+            )
+            if social_label == "小组共同活动" and approach_events == 0:
+                score *= 0.76
+            elif social_label in {"同区群体游戏", "平行游戏"}:
+                score *= 0.62
+            if midrange_unique >= 3 and nearby_unique == 0:
+                score *= 0.70
+            if score < 0.82:
+                start += step
+                continue
+            mid_det = valid_dets[len(valid_dets) // 2]
             safe_name = f"{video_path.stem}_child{track_id:03d}_{int(start*1000):08d}"
             thumbnail_path = output_dir / "thumbnails" / f"{safe_name}.jpg"
             clip_path = output_dir / "clips" / f"{safe_name}.mp4"
@@ -729,9 +824,15 @@ def score_windows(
                     "quality": {
                         "motion_norm": round(float(motion_norm), 4),
                         "interaction_norm": round(float(interaction_norm), 4),
+                        "interaction_quality": round(float(interaction_quality), 4),
+                        "interaction_evidence": round(float(interaction_evidence), 4),
                         "nearby_unique_children": int(context["nearby_unique_children"]),
                         "group_size_estimate": int(context["group_size_estimate"]),
                         "approach_events": int(context["approach_events"]),
+                        "visual_quality": round(float(visual_quality), 4),
+                        "target_quality": round(float(target_quality), 4),
+                        "decode_valid_ratio": round(float(decode_valid_ratio), 4),
+                        "jump_penalty": round(float(jump_penalty), 4),
                         "clarity": round(float(clarity), 4),
                         "confidence": round(float(confidence), 4),
                         "coverage": round(float(coverage), 4),
@@ -740,6 +841,11 @@ def score_windows(
                     "clip": str(clip_path) if make_clips else "",
                     "target_time_sec": round(float(mid_det.t), 3),
                     "target_bbox": [round(float(v), 2) for v in mid_det.bbox],
+                    "decode_valid_ratio": round(float(decode_valid_ratio), 4),
+                    "target_quality": round(float(target_quality), 4),
+                    "visual_quality": round(float(visual_quality), 4),
+                    "interaction_quality": round(float(interaction_quality), 4),
+                    "reject_reason": "",
                     "_mid_time": float(mid_det.t),
                     "_mid_bbox": [float(v) for v in mid_det.bbox],
                     "review_required": True,
@@ -751,19 +857,32 @@ def score_windows(
     selected: list[dict[str, Any]] = []
     behavior_counts: dict[str, int] = {}
     child_counts: dict[str, int] = {}
+    max_selected = min(top_n, 2)
     for moment in sorted(moments, key=lambda x: x["score"], reverse=True):
         behavior_key = str(moment.get("social_behavior", ""))
         child_key = str(moment.get("person_cluster_id", moment["track_id"]))
-        if behavior_counts.get(behavior_key, 0) >= 2:
+        behavior_limit = 2 if behavior_key in {"同伴追随/轮流", "主动接近同伴"} else 1
+        if behavior_counts.get(behavior_key, 0) >= behavior_limit:
             continue
-        if child_counts.get(child_key, 0) >= 2:
+        if child_counts.get(child_key, 0) >= 1:
             continue
         overlap = False
         for chosen in selected:
             if moment["video"] != chosen["video"]:
                 continue
+            time_gap = abs(float(moment["start_sec"]) - float(chosen["start_sec"]))
             if moment["track_id"] != chosen["track_id"]:
+                if time_gap < 34.0 and moment.get("social_behavior") == chosen.get("social_behavior"):
+                    mx1, my1, mx2, my2 = [float(v) for v in moment["target_bbox"]]
+                    cx1, cy1, cx2, cy2 = [float(v) for v in chosen["target_bbox"]]
+                    md = math.dist(((mx1 + mx2) / 2.0, (my1 + my2) / 2.0), ((cx1 + cx2) / 2.0, (cy1 + cy2) / 2.0))
+                    if md <= frame_diag * 0.16:
+                        overlap = True
+                        break
                 continue
+            if time_gap < 45.0:
+                overlap = True
+                break
             latest_start = max(moment["start_sec"], chosen["start_sec"])
             earliest_end = min(moment["end_sec"], chosen["end_sec"])
             if latest_start < earliest_end:
@@ -773,32 +892,59 @@ def score_windows(
             selected.append(moment)
             behavior_counts[behavior_key] = behavior_counts.get(behavior_key, 0) + 1
             child_counts[child_key] = child_counts.get(child_key, 0) + 1
-        if len(selected) >= top_n:
+        if len(selected) >= max_selected:
             break
 
-    for moment in selected:
-        frame = extract_frame(video_path, float(moment["_mid_time"]))
-        thumbnail_path = Path(moment["thumbnail"])
-        if frame is not None:
-            draw_thumbnail(
-                frame,
-                tuple(moment["_mid_bbox"]),
-                f"{moment['person_cluster_id']} {moment['social_behavior']}",
-                thumbnail_path,
-            )
-        if make_clips and moment["clip"]:
-            clip_path = Path(moment["clip"])
-            clip_created = cut_clip(
-                video_path,
-                max(0.0, float(moment["start_sec"])),
-                float(moment["end_sec"]),
-                clip_path,
-                highlight_bbox=moment["_mid_bbox"],
-            )
-            if not clip_created:
+    with AccurateFrameReader(video_path) as frame_reader:
+        for moment in selected:
+            checkpoint_times = [
+                max(0.0, float(moment["start_sec"]) + 1.0),
+                (float(moment["start_sec"]) + float(moment["end_sec"])) / 2.0,
+                max(0.0, float(moment["end_sec"]) - 1.0),
+            ]
+            checkpoint_qualities = []
+            for checkpoint_time in checkpoint_times:
+                checkpoint_frame = frame_reader.read(checkpoint_time)
+                checkpoint_qualities.append(frame_quality(checkpoint_frame) if checkpoint_frame is not None else None)
+            if any(quality is None or not quality.decode_valid for quality in checkpoint_qualities):
+                moment["reject_reason"] = "clip_checkpoint_decode_invalid"
+                moment["thumbnail"] = ""
                 moment["clip"] = ""
-        moment.pop("_mid_time", None)
-        moment.pop("_mid_bbox", None)
+                moment.pop("_mid_time", None)
+                moment.pop("_mid_bbox", None)
+                continue
+            frame, actual_time, quality = frame_reader.read_valid_near(float(moment["_mid_time"]))
+            thumbnail_path = Path(moment["thumbnail"])
+            if frame is not None and quality is not None and quality.decode_valid:
+                moment["target_time_sec"] = round(float(actual_time), 3)
+                draw_thumbnail(
+                    frame,
+                    tuple(moment["_mid_bbox"]),
+                    f"{moment['person_cluster_id']} {moment['social_behavior']}",
+                    thumbnail_path,
+                )
+                moment["frame_gray_std"] = round(float(quality.gray_std), 4)
+                moment["frame_saturation"] = round(float(quality.saturation), 4)
+            else:
+                moment["reject_reason"] = "thumbnail_decode_invalid"
+                moment["thumbnail"] = ""
+            if make_clips and moment["clip"]:
+                clip_path = Path(moment["clip"])
+                clip_created, clip_error = cut_accurate_clip(
+                    video_path,
+                    max(0.0, float(moment["start_sec"])),
+                    float(moment["end_sec"]),
+                    clip_path,
+                    highlight_bbox=moment["_mid_bbox"],
+                )
+                if not clip_created:
+                    moment["clip"] = ""
+                    moment["reject_reason"] = ";".join(
+                        item for item in [str(moment.get("reject_reason", "")), f"clip_failed:{clip_error[:120]}"] if item
+                    )
+            moment.pop("_mid_time", None)
+            moment.pop("_mid_bbox", None)
+    selected = [moment for moment in selected if moment.get("thumbnail")]
     return selected
 
 
@@ -847,6 +993,13 @@ def write_csv(moments: list[dict[str, Any]], output_path: Path) -> None:
         "clip",
         "target_time_sec",
         "target_bbox",
+        "decode_valid_ratio",
+        "target_quality",
+        "visual_quality",
+        "interaction_quality",
+        "frame_gray_std",
+        "frame_saturation",
+        "reject_reason",
         "review_required",
         "notes",
     ]

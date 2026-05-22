@@ -1,65 +1,155 @@
-# 托育监控视频精彩瞬间 MVP
+# child-video-matcher
 
-本工程用于对托育监控视频做第一版离线试跑：
+Offline tools and a small review web UI for matching kindergarten children to surveillance video clips. The repository contains only source code and demo wiring. It intentionally does not include private videos, child photos, generated thumbnails, clips, CSV outputs, model weights, or OSS credentials.
 
-- 疑似儿童人形检测与视频内匿名轨迹归类
-- 对碎片 Track 做二次合并，生成匿名儿童 `C001/C002`
-- 候选“精彩瞬间”窗口评分
-- 托育社会行为弱标签：小组共同活动、近距离同伴互动、同伴追随/轮流、主动接近同伴、平行游戏、独立探索等
-- 输出缩略图、结构化 JSON/CSV、可选 8-15 秒原声短视频
-- 使用当天注册照做全自动衣服/身体 ReID 身份绑定
+## What This Does
 
-默认身份策略按家长端保守阈值执行：只有轨迹级多帧投票达到 `high` 的片段才写入儿童姓名；其他候选保持匿名。
+- Scans dated classroom or entrance videos for face matches against same-day child check-in/check-out photos.
+- Produces a CSV of candidate child-to-video matches with confidence, similarity, time range, thumbnail path, and clip path.
+- Generates thumbnails and short MP4 clips for review.
+- Serves a static Web UI that lets reviewers filter by child, confidence, video, score, and inspect the matching clip.
+- Supports local assets under `/outputs/...` or remote assets on an object storage URL.
 
-## 快速运行
+## Repository Layout
 
-```powershell
-python src/analyze_moments.py --input "D:\260520监控视频\监控视频" --output "D:\260520监控视频\outputs" --limit-videos 1 --max-seconds 120 --make-clips
+```text
+src/
+  scan_519_face_videos.py        # scan videos and generate face-match rows
+  match_519_child_moments.py     # classify/deduplicate candidate matches
+  extract_checkin_faces.py       # prepare entry/exit roster photos
+  same_frame_identity_audit.py   # audit boxes in crowded frames
+  video_quality.py               # video/frame quality helpers
+web/
+  index.html                     # static review UI
+  app.js                         # CSV loading, filters, asset URL mapping
+  styles.css                     # review UI styles
+tests/
+  test_*.py                      # focused unit tests for shared helpers
+requirements.txt
 ```
 
-完整跑全部素材时去掉 `--limit-videos` 和 `--max-seconds`。
+## Data Required For The Demo
 
-## 输出
+Put generated data beside the repo in an `outputs/` directory. The Web UI expects this shape:
 
-- `outputs/summary.json`：完整结构化结果
-- `outputs/moments.csv`：候选精彩瞬间列表
-- `outputs/thumbnails/*.jpg`：候选窗口缩略图
-- `outputs/clips/*.mp4`：候选窗口原声切片，依赖 `imageio-ffmpeg`
+```text
+outputs/
+  yantian_519_full_video_face_scan_clips/
+    child_video_matches_confident_dedup.csv
+    summary.json
+    thumbnails/
+      *.jpg
+    clips_confident_dedup/
+      *.mp4
+  yantian_519_checkin_faces_all/
+    Yantian-519-<child-name>-入园.jpg
+    Yantian-519-<child-name>-离园.jpg
+```
 
-## Web 可视化
+Required CSV columns for the current Web UI include:
 
-先确保已经生成 `outputs/moments.csv`、`outputs/thumbnails` 和 `outputs/clips`。如果存在 `outputs/moments_identity_propagated.csv`，前端会优先读取高置信身份绑定结果。
+```text
+child_name, confidence, face_similarity, face_margin,
+video, video_name, start_sec, end_sec, duration_sec,
+thumbnail, clip
+```
+
+The `thumbnail` and `clip` fields should normally be paths like:
+
+```text
+outputs/yantian_519_full_video_face_scan_clips/thumbnails/example.jpg
+outputs/yantian_519_full_video_face_scan_clips/clips_confident_dedup/example.mp4
+```
+
+## Run Locally
+
+Install dependencies:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+Run tests:
+
+```powershell
+python -m pytest tests
+```
+
+Serve the Web UI from the repository root:
 
 ```powershell
 python -m http.server 8765
 ```
 
-浏览器打开：
+Open:
 
 ```text
 http://localhost:8765/web/
 ```
 
-## 全自动身份绑定
+For a fully local demo, set the asset base in `web/index.html` to an empty string:
 
-当天注册照包含衣服时，先生成外观库，再做轨迹级投票，最后融合回精彩片段：
-
-```powershell
-python src\build_identity_gallery.py --face-dir "监控视频\幼儿人脸照片-05月21日" --output outputs\identity_gallery --deep-backend none
-python src\track_reid_identity.py --moments outputs\moments_target_raw.csv --gallery outputs\identity_gallery --output outputs\track_identity --deep-backend none --temporal-offsets=-1,-0.5,0,0.5,1 --min-votes 3 --min-vote-ratio 0.55 --min-mean-similarity 0.70 --min-p90-similarity 0.76 --min-mean-margin 0.035 --min-median-margin 0.02
-python src\enrich_moments_identity.py --moments outputs\moments_target_raw.csv --track-identity outputs\track_identity\track_identity.csv --output outputs\moments_identity_propagated.csv
+```html
+<script>
+  window.PICTALE_ASSET_BASE = "";
+</script>
 ```
 
-GPU/OpenCLIP 评测版可用于看召回，但不建议直接作为家长端阈值：
+Then the UI will load images and videos from local `/outputs/...` paths.
 
-```powershell
-python src\build_identity_gallery.py --face-dir "监控视频\幼儿人脸照片-05月21日" --output outputs\identity_gallery_openclip --deep-backend open_clip --device cuda:0
-python src\track_reid_identity.py --moments outputs\moments_target_raw.csv --gallery outputs\identity_gallery_openclip --output outputs\track_identity_openclip --deep-backend open_clip --device cuda:0
+## Use OSS Or Another Object Store For Media
+
+For deployment, keep `outputs/*.csv` and `summary.json` on the web server, but upload large images and videos to object storage. Set:
+
+```html
+<script>
+  window.PICTALE_ASSET_BASE = "https://your-object-storage.example.com/your-bucket";
+</script>
 ```
 
-## 重要限制
+If the CSV contains:
 
-- 现阶段使用通用 YOLO person 检测，不是托育儿童专用模型。
-- “发展维度标签”是启发式弱标签，只能用于人工初筛，不应用作自动推送或评估结论。
-- 音频暂未做笑声/儿语/教师赞扬识别，只在切片时保留原声。
-- 注册照日期/衣服必须与监控日期一致；跨天或换衣服的视频会自动身份错配，应保持匿名或重新采集当天注册照。
+```text
+outputs/yantian_519_full_video_face_scan_clips/thumbnails/a.jpg
+```
+
+the browser will request:
+
+```text
+https://your-object-storage.example.com/your-bucket/outputs/yantian_519_full_video_face_scan_clips/thumbnails/a.jpg
+```
+
+Recommended cache headers:
+
+```text
+images: Cache-Control: public, max-age=2592000, immutable
+videos: Cache-Control: no-store
+html/js/css/csv: Cache-Control: no-cache
+```
+
+## Generate A 5.19 Face-Match Dataset
+
+The exact paths depend on your private video and roster-photo folders. Example flow:
+
+```powershell
+python src\extract_checkin_faces.py `
+  --input "path\to\checkin_photos" `
+  --output outputs\yantian_519_checkin_faces_all
+
+python src\scan_519_face_videos.py `
+  --video-dir "path\to\videos" `
+  --face-dir outputs\yantian_519_checkin_faces_all `
+  --output outputs\yantian_519_full_video_face_scan_clips
+
+python src\match_519_child_moments.py `
+  --input outputs\yantian_519_full_video_face_scan_clips\child_video_matches.csv `
+  --output outputs\yantian_519_full_video_face_scan_clips\child_video_matches_confident_dedup.csv
+```
+
+Do not commit `outputs/`, raw videos, child photos, generated clips, generated thumbnails, or model weights.
+
+## Privacy Notes
+
+This project handles sensitive child images and surveillance video. Keep raw inputs and generated media out of Git. Use private storage with appropriate access controls, retention policy, and reviewer permissions.

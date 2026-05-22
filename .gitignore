@@ -1,13 +1,33 @@
 __pycache__/
 *.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
 
 # Raw/private childcare video data
 监控视频/
 盐田托育园/
+*.mp4
+*.mov
+*.mkv
+*.avi
 
 # Generated analysis artifacts
 outputs/
+*.zip
+*.tar
+*.tar.gz
 
 # Downloaded model weights
 *.pt
 *.onnx
+
+# Local secrets and editor files
+.env
+.env.*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

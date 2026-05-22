@@ -22,8 +22,10 @@ from identity_features import (
     cosine_matrix,
     crop_bbox,
     crop_quality,
+    imread_unicode,
     imwrite_unicode,
 )
+from video_quality import AccurateFrameReader, frame_quality
 
 
 ATTR_FIELDS = [
@@ -186,6 +188,16 @@ def adult_filter_reason(bbox: list[float], width: int, height: int, max_height_r
     if a_ratio > max_area_ratio:
         return f"adult_like_area_ratio={a_ratio:.4f}>{max_area_ratio:.4f}"
     return ""
+
+
+def frame_from_thumbnail(sample: dict[str, str]) -> np.ndarray | None:
+    thumbnail = sample.get("thumbnail") or ""
+    if not thumbnail:
+        return None
+    path = Path(thumbnail)
+    if not path.exists():
+        return None
+    return imread_unicode(path)
 
 
 def child_scores_for_crop(similarities: np.ndarray, gallery: dict[str, Any]) -> list[dict[str, Any]]:
@@ -399,7 +411,7 @@ def run_identity(moments: list[dict[str, str]], gallery: dict[str, Any], args: a
     gallery_features = gallery["features"]
     debug_dir = args.output / "track_crops"
     video_shape_cache: dict[str, tuple[float, int, int]] = {}
-    cap_cache: dict[str, cv2.VideoCapture] = {}
+    reader_cache: dict[str, AccurateFrameReader] = {}
 
     try:
         for group_index, ((video_name, cluster_id), group_rows) in enumerate(grouped.items(), start=1):
@@ -407,9 +419,11 @@ def run_identity(moments: list[dict[str, str]], gallery: dict[str, Any], args: a
             video_key = str(video_path)
             if video_key not in video_shape_cache:
                 video_shape_cache[video_key] = video_info(video_path)
-            if video_key not in cap_cache:
-                cap_cache[video_key] = cv2.VideoCapture(video_key)
-            cap = cap_cache[video_key]
+            if video_key not in reader_cache:
+                reader = AccurateFrameReader(video_path)
+                reader.__enter__()
+                reader_cache[video_key] = reader
+            reader = reader_cache[video_key]
             _, width, height = video_shape_cache[video_key]
             samples = select_track_samples(group_rows, args.max_crops_per_track)
             crops: list[np.ndarray] = []
@@ -429,8 +443,11 @@ def run_identity(moments: list[dict[str, str]], gallery: dict[str, Any], args: a
                 t = float(sample.get("target_time_sec") or ((float(sample.get("start_sec") or 0.0) + float(sample.get("end_sec") or 0.0)) / 2.0))
                 for offset in offsets:
                     sample_t = max(0.0, t + offset)
-                    frame = extract_frame_from_cap(cap, sample_t)
+                    frame = frame_from_thumbnail(sample) if abs(offset) < 1e-6 else reader.read(sample_t)
                     if frame is None:
+                        continue
+                    if not frame_quality(frame).decode_valid:
+                        quality_reasons.append("frame_decode_invalid")
                         continue
                     crop = crop_bbox(frame, tuple(bbox), pad_ratio=0.08)
                     if crop is None or crop.shape[0] < 18 or crop.shape[1] < 18:
@@ -485,6 +502,19 @@ def run_identity(moments: list[dict[str, str]], gallery: dict[str, Any], args: a
                     crop_rows.append(match)
 
             summary = summarize_track(video_name, cluster_id, group_rows, crop_matches, args)
+            if (
+                summary.get("confidence") == "high"
+                and extractor.deep_backend == "none"
+                and not args.allow_body_only_high
+            ):
+                summary["confidence"] = "medium"
+                summary["child_name"] = ""
+                summary["class_name"] = ""
+                summary["child_key"] = ""
+                summary["evidence"] = (
+                    f"{summary.get('evidence', '')} Demoted: body-only local features are not reliable enough "
+                    "for confirmed identity in distant surveillance footage."
+                )
             if adult_reasons and not crop_matches:
                 summary["evidence"] = f"Filtered as likely adult/near-camera target: {Counter(adult_reasons).most_common(2)}."
                 summary["method"] = "adult_filter"
@@ -496,8 +526,8 @@ def run_identity(moments: list[dict[str, str]], gallery: dict[str, Any], args: a
             if group_index % 25 == 0:
                 print(f"processed track groups {group_index}/{len(grouped)}")
     finally:
-        for cap in cap_cache.values():
-            cap.release()
+        for reader in reader_cache.values():
+            reader.__exit__(None, None, None)
 
     apply_conflict_demotion(rows)
     return rows, crop_rows
@@ -527,11 +557,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-stripe-crop-score", default=0.25, type=float)
     parser.add_argument("--min-stripe-match-ratio", default=0.70, type=float)
     parser.add_argument("--min-votes", default=5, type=int)
-    parser.add_argument("--min-vote-ratio", default=0.55, type=float)
+    parser.add_argument("--min-vote-ratio", default=0.60, type=float)
     parser.add_argument("--min-mean-similarity", default=0.50, type=float)
     parser.add_argument("--min-p90-similarity", default=0.56, type=float)
-    parser.add_argument("--min-mean-margin", default=0.025, type=float)
-    parser.add_argument("--min-median-margin", default=0.015, type=float)
+    parser.add_argument("--min-mean-margin", default=0.035, type=float)
+    parser.add_argument("--min-median-margin", default=0.025, type=float)
+    parser.add_argument("--allow-body-only-high", action="store_true")
     return parser.parse_args()
 
 

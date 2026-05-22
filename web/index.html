@@ -3,14 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>托育精彩瞬间分析台</title>
+    <title>5.19 儿童视频匹配台</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <header class="app-header">
       <div>
-        <p class="eyebrow">PicTale MVP Review</p>
-        <h1>托育精彩瞬间分析台</h1>
+        <h1>5.19 儿童视频匹配台</h1>
       </div>
       <div class="status-pill" id="dataStatus">加载数据中</div>
     </header>
@@ -18,7 +17,7 @@
     <main class="shell">
       <section class="metrics" aria-label="总览指标">
         <div class="metric">
-          <span>候选片段</span>
+          <span>匹配片段</span>
           <strong id="metricMoments">0</strong>
         </div>
         <div class="metric">
@@ -26,11 +25,11 @@
           <strong id="metricVideos">0</strong>
         </div>
         <div class="metric">
-          <span>匿名儿童</span>
+          <span>儿童数</span>
           <strong id="metricTracks">0</strong>
         </div>
         <div class="metric">
-          <span>最高评分</span>
+          <span>最高相似度</span>
           <strong id="metricTopScore">0.00</strong>
         </div>
       </section>
@@ -44,7 +43,16 @@
           <select id="childFilter" aria-label="选择儿童"></select>
         </div>
         <div class="child-portrait" id="childPortrait">
-          <img id="childPortraitImage" alt="儿童大头照" />
+          <div class="portrait-pair">
+            <figure>
+              <img id="childPortraitEntryImage" alt="儿童入园照" />
+              <figcaption>入园</figcaption>
+            </figure>
+            <figure>
+              <img id="childPortraitExitImage" alt="儿童离园照" />
+              <figcaption>离园</figcaption>
+            </figure>
+          </div>
           <div>
             <span>名单照片</span>
             <strong id="childPortraitName">请选择儿童</strong>
@@ -60,17 +68,17 @@
             <strong id="childSummaryMoments">15</strong>
           </div>
           <div>
-            <span>代表行为</span>
+            <span>匹配概况</span>
             <strong id="childSummaryBehaviors">-</strong>
           </div>
           <p id="childSummaryText">
-            选择某个匿名儿童后，下方只展示该儿童的候选片段，并保留每段的社会行为解释与原始 Track 追溯。
+            选择孩子后，下方只展示该孩子匹配到的视频片段；默认只看 high 置信度结果。
           </p>
         </div>
         <div class="hard-mode">
           <label>
             <input id="candidatePoolToggle" type="checkbox" />
-            <span>调试模式：选择儿童后同时显示匿名候选池</span>
+            <span>调试模式：显示未确认候选</span>
           </label>
           <button id="clearAssignmentsButton" type="button">清空本机确认</button>
         </div>
@@ -84,39 +92,47 @@
             <select id="videoFilter"></select>
           </label>
           <label class="field">
-            <span>发展维度</span>
+            <span>匹配来源</span>
             <select id="dimensionFilter"></select>
           </label>
           <label class="field">
-            <span>社会行为</span>
+            <span>片段类型</span>
             <select id="behaviorFilter"></select>
           </label>
           <label class="field">
-            <span>最低评分</span>
+            <span>置信度</span>
+            <select id="confidenceFilter">
+              <option value="high" selected>只看 high</option>
+              <option value="high,medium">high + medium</option>
+              <option value="">全部</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>最低相似度</span>
             <input id="scoreFilter" type="range" min="0" max="1" step="0.01" value="0" />
             <output id="scoreValue">0.00</output>
           </label>
           <label class="field">
-            <span>搜索儿童/Track</span>
-            <input id="trackSearch" type="search" placeholder="例如 C003 或 311" />
+            <span>搜索孩子/视频</span>
+            <input id="trackSearch" type="search" placeholder="例如 严婉旖 或 08:25" />
           </label>
           <div class="note">
-            当前结果是弱标签候选，适合老师或算法同学初筛，不等同于自动推送结论。
+            当前结果按人脸相似度排序；low 结果建议仅作排查，不作为确认片段。
           </div>
         </aside>
 
         <section class="review-pane">
           <div class="pane-toolbar">
             <div>
-              <h2>候选片段</h2>
+              <h2>匹配片段</h2>
               <p id="resultCount">0 条结果</p>
             </div>
             <div class="sort-control">
               <label for="sortSelect">排序</label>
               <select id="sortSelect">
-                <option value="score">评分最高</option>
+                <option value="score">相似度最高</option>
                 <option value="time">时间最早</option>
-                <option value="track">Track ID</option>
+                <option value="track">儿童</option>
               </select>
             </div>
           </div>
@@ -127,19 +143,22 @@
       <section class="detail" id="detailPanel" aria-label="片段详情">
         <div class="detail-main">
           <video id="detailVideo" controls playsinline></video>
-          <img id="detailImage" alt="候选片段缩略图" />
+          <img id="detailImage" alt="匹配片段缩略图" />
+          <div class="audit-overlay" id="auditOverlay" aria-hidden="true"></div>
         </div>
         <div class="detail-meta">
           <p class="eyebrow">Selected Moment</p>
-          <h2 id="detailTitle">请选择一个候选片段</h2>
-          <p id="detailDescription">点击上方任意卡片，可查看原声短视频、评分构成和弱标签说明。</p>
+          <h2 id="detailTitle">请选择一个匹配片段</h2>
+          <p id="detailDescription">点击上方任意卡片，可查看视频、匹配分数和定位框。</p>
           <dl class="kv">
             <div><dt>视频</dt><dd id="detailVideoName">-</dd></div>
             <div><dt>时间</dt><dd id="detailTime">-</dd></div>
             <div><dt>儿童</dt><dd id="detailTrack">-</dd></div>
-            <div><dt>原始 Track</dt><dd id="detailSources">-</dd></div>
-            <div><dt>社会行为</dt><dd id="detailBehavior">-</dd></div>
-            <div><dt>评分</dt><dd id="detailScore">-</dd></div>
+            <div><dt>定位信息</dt><dd id="detailSources">-</dd></div>
+            <div><dt>匹配来源</dt><dd id="detailBehavior">-</dd></div>
+            <div><dt>相似度</dt><dd id="detailScore">-</dd></div>
+            <div><dt>质量</dt><dd id="detailQuality">-</dd></div>
+            <div><dt>帧状态</dt><dd id="detailFrameQuality">-</dd></div>
           </dl>
           <div class="assignment-actions">
             <button id="assignSelectedButton" type="button">全自动模式</button>
@@ -161,6 +180,7 @@
             <span class="tag"></span>
           </div>
           <p class="identity-line"></p>
+          <p class="quality-line"></p>
           <p class="time"></p>
           <p class="desc"></p>
           <button class="assign-card-button" type="button">全自动模式</button>
@@ -168,6 +188,9 @@
       </article>
     </template>
 
-    <script src="./app.js?v=auto-identity-attr-20260521"></script>
+    <script>
+      window.PICTALE_ASSET_BASE = "https://objectstorageapi.hzh.sealos.run/02zuxsxu-temps";
+    </script>
+    <script src="./app.js?v=yantian-519-oss-20260522"></script>
   </body>
 </html>

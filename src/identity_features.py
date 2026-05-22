@@ -42,6 +42,8 @@ def find_images(root: Path) -> list[Path]:
 
 def parse_child_name(path: Path) -> tuple[str, str]:
     parts = path.stem.split("-")
+    if len(parts) >= 4 and parts[-1] in {"入园", "离园", "checkin", "checkout"}:
+        return "-".join(parts[:2]), "-".join(parts[2:-1])
     if len(parts) >= 3:
         return "-".join(parts[:2]), parts[-1]
     return "", path.stem
