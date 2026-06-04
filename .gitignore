@@ -1,32 +1,48 @@
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
+
+# Local Python environments
 .venv/
 venv/
+env/
 
-# Raw/private childcare video data
+# Raw/private childcare data
 监控视频/
 盐田托育园/
 *.mp4
 *.mov
 *.mkv
 *.avi
-
-# Generated analysis artifacts
-outputs/
+*.m4v
 *.zip
 *.tar
 *.tar.gz
 
-# Downloaded model weights
+# Generated analysis artifacts and deploy bundles
+outputs/
+*.csv.tmp
+*.log
+
+# Downloaded model weights and local ML caches
 *.pt
+*.pth
 *.onnx
+*.engine
+*.safetensors
 
 # Local secrets and editor files
 .env
 .env.*
+secrets.*
+credentials.*
+*.pem
+*.key
 .DS_Store
 Thumbs.db
 .vscode/

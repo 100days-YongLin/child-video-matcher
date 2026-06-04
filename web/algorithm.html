@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>算法流程 · 5.19 儿童视频匹配台</title>
+    <link rel="stylesheet" href="./styles.css?v=algorithm-flow-layout-fix-20260527" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div>
+        <h1>算法流程</h1>
+      </div>
+      <div class="header-actions">
+        <a class="header-link" href="./">返回匹配台</a>
+      </div>
+    </header>
+
+    <main class="shell algorithm-page">
+      <section class="algorithm-intro">
+        <p class="eyebrow">Child Video Matcher</p>
+        <h2>从名单照片到家长可看的精彩瞬间</h2>
+        <p>
+          当前 Demo 只展示 5 月 19 日数据。系统先用入园/离园名单照片建立孩子身份，再在视频里定位目标孩子，截出短片段，最后把“被分析的孩子”明确标注后交给视觉大模型做行为理解。
+        </p>
+      </section>
+
+      <section class="flow-board" aria-label="算法流程图">
+        <article class="flow-step">
+          <span>01</span>
+          <h3>身份库</h3>
+          <p>入园/离园照片</p>
+        </article>
+        <article class="flow-step">
+          <span>02</span>
+          <h3>视频扫描</h3>
+          <p>人脸检测与比对</p>
+        </article>
+        <article class="flow-step">
+          <span>03</span>
+          <h3>结果筛选</h3>
+          <p>置信度与同帧校验</p>
+        </article>
+        <article class="flow-step">
+          <span>04</span>
+          <h3>短片切片</h3>
+          <p>约 12 秒可复看片段</p>
+        </article>
+        <article class="flow-step">
+          <span>05</span>
+          <h3>目标标注</h3>
+          <p>绿框锁定目标孩子</p>
+        </article>
+        <article class="flow-step">
+          <span>06</span>
+          <h3>行为理解</h3>
+          <p>视觉大模型分析</p>
+        </article>
+        <article class="flow-step">
+          <span>07</span>
+          <h3>家长展示</h3>
+          <p>精彩度排序</p>
+        </article>
+      </section>
+
+      <section class="algorithm-detail">
+        <h2>详细过程</h2>
+        <div class="detail-timeline">
+          <article>
+            <span>输入</span>
+            <h3>名单照片与监控视频进入系统</h3>
+            <p>名单照片用于建立每个孩子的人脸参照。监控视频按时间段进入处理流程，不直接把整段长视频交给模型，先做身份定位和候选筛选。</p>
+          </article>
+          <article>
+            <span>定位</span>
+            <h3>先确认“是谁”，再判断“在做什么”</h3>
+            <p>系统在视频中检测人脸，与名单照片的人脸特征做相似度比对，同时记录时间、画面位置和同帧其他候选，避免把旁边孩子误认为目标孩子。</p>
+          </article>
+          <article>
+            <span>筛选</span>
+            <h3>只保留更可靠的候选片段</h3>
+            <p>筛选会综合相似度、置信等级、同帧冲突和片段质量。前端默认只展示有行为分析文案的结果，并按精彩度排序。</p>
+          </article>
+          <article>
+            <span>理解</span>
+            <h3>给视觉大模型看“标注后的短片段”</h3>
+            <p>每个短片段约 12 秒，目标孩子会被绿色框标出来。模型输出家长能读懂的行为观察，同时给出依据、精彩度和行为置信。</p>
+          </article>
+          <article>
+            <span>呈现</span>
+            <h3>把技术结果整理成可复核的家长端体验</h3>
+            <p>页面同时保留视频、定位框、入园/离园照片、相似度和模型依据。老师或运营人员可以先复核，再决定哪些内容推送给家长。</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="algorithm-notes">
+        <h2>关键策略</h2>
+        <div class="note-grid">
+          <div>
+            <strong>省 Token</strong>
+            <p>不把所有视频都交给视觉大模型，只分析身份匹配更可靠、可读性更高的一批短片段。</p>
+          </div>
+          <div>
+            <strong>先身份后行为</strong>
+            <p>行为分析前先锁定目标孩子，并在视频里标注出来，减少模型描述错人的风险。</p>
+          </div>
+          <div>
+            <strong>可解释</strong>
+            <p>每条结果保留视频、定位框、依据、精彩度和行为置信，方便人工复核与后续筛选。</p>
+          </div>
+          <div>
+            <strong>短片段优先</strong>
+            <p>约 12 秒长度足够覆盖一个行为瞬间，也不会让模型和家长端预览承担过多无效内容。</p>
+          </div>
+          <div>
+            <strong>默认高价值展示</strong>
+            <p>前端默认按精彩度排序，让更清晰、更有故事感的片段排在前面。</p>
+          </div>
+          <div>
+            <strong>错误可剔除</strong>
+            <p>如果发现名单照片或身份来源有误，可以把对应孩子从当前演示结果中排除，避免继续展示错误数据。</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

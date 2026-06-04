@@ -4,14 +4,17 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>5.19 儿童视频匹配台</title>
-    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./styles.css?v=moment-card-height-fix-20260527" />
   </head>
   <body>
     <header class="app-header">
       <div>
         <h1>5.19 儿童视频匹配台</h1>
       </div>
-      <div class="status-pill" id="dataStatus">加载数据中</div>
+      <div class="header-actions">
+        <a class="header-link" href="./algorithm.html">算法流程</a>
+        <div class="status-pill" id="dataStatus">加载数据中</div>
+      </div>
     </header>
 
     <main class="shell">
@@ -34,137 +37,132 @@
         </div>
       </section>
 
-      <section class="child-focus" aria-label="儿童片段筛选">
-        <div class="child-picker">
-          <div>
-            <p class="eyebrow">Child Review</p>
-            <h2>选择一个儿童</h2>
+      <section class="workspace">
+        <details class="filters" aria-label="筛选条件">
+          <summary>选择儿童、筛选与排序</summary>
+          <div class="filter-grid">
+            <label class="field field-primary">
+              <span>儿童</span>
+              <select id="childFilter" aria-label="选择儿童"></select>
+            </label>
+            <label class="field">
+              <span>排序</span>
+              <select id="sortSelect">
+                <option value="highlight" selected>精彩度最高</option>
+                <option value="score">相似度最高</option>
+                <option value="time">时间最早</option>
+                <option value="track">儿童</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>视频</span>
+              <select id="videoFilter"></select>
+            </label>
+            <label class="field">
+              <span>匹配来源</span>
+              <select id="dimensionFilter"></select>
+            </label>
+            <label class="field">
+              <span>片段类型</span>
+              <select id="behaviorFilter"></select>
+            </label>
+            <label class="field">
+              <span>置信度</span>
+              <select id="confidenceFilter">
+                <option value="high" selected>只看 high</option>
+                <option value="high,medium">high + medium</option>
+                <option value="">全部</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>评论筛选</span>
+              <select id="commentFilter">
+                <option value="commented" selected>有评论</option>
+                <option value="high">精彩高</option>
+                <option value="medium-high">精彩中高</option>
+                <option value="">全部</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>最低相似度</span>
+              <input id="scoreFilter" type="range" min="0" max="1" step="0.01" value="0" />
+              <output id="scoreValue">0.00</output>
+            </label>
+            <label class="field">
+              <span>搜索孩子/视频</span>
+              <input id="trackSearch" type="search" placeholder="例如 何可铭 或 08:25" />
+            </label>
           </div>
-          <select id="childFilter" aria-label="选择儿童"></select>
-        </div>
-        <div class="child-portrait" id="childPortrait">
-          <div class="portrait-pair">
-            <figure>
-              <img id="childPortraitEntryImage" alt="儿童入园照" />
-              <figcaption>入园</figcaption>
-            </figure>
-            <figure>
-              <img id="childPortraitExitImage" alt="儿童离园照" />
-              <figcaption>离园</figcaption>
-            </figure>
+          <div class="note">
+            默认按精彩度排序；low 结果建议仅作排查，不作为确认片段。
           </div>
-          <div>
-            <span>名单照片</span>
-            <strong id="childPortraitName">请选择儿童</strong>
+          <div class="hard-mode">
+            <label>
+              <input id="candidatePoolToggle" type="checkbox" />
+              <span>调试模式：显示未确认候选</span>
+            </label>
+            <button id="clearAssignmentsButton" type="button">清空本机确认</button>
           </div>
-        </div>
-        <div class="child-summary" id="childSummary">
-          <div>
-            <span>当前儿童</span>
-            <strong id="childSummaryName">全部儿童</strong>
-          </div>
-          <div>
-            <span>片段数</span>
-            <strong id="childSummaryMoments">15</strong>
-          </div>
-          <div>
-            <span>匹配概况</span>
-            <strong id="childSummaryBehaviors">-</strong>
-          </div>
-          <p id="childSummaryText">
-            选择孩子后，下方只展示该孩子匹配到的视频片段；默认只看 high 置信度结果。
-          </p>
-        </div>
-        <div class="hard-mode">
-          <label>
-            <input id="candidatePoolToggle" type="checkbox" />
-            <span>调试模式：显示未确认候选</span>
-          </label>
-          <button id="clearAssignmentsButton" type="button">清空本机确认</button>
-        </div>
-        <div class="child-preview-strip" id="childPreviewStrip" aria-label="儿童快照预览"></div>
+          <details class="child-preview-panel">
+            <summary>儿童照片快捷选择</summary>
+            <div class="child-preview-strip" id="childPreviewStrip" aria-label="儿童快照预览"></div>
+          </details>
+        </details>
       </section>
 
-      <section class="workspace">
-        <aside class="filters" aria-label="筛选条件">
-          <label class="field">
-            <span>视频</span>
-            <select id="videoFilter"></select>
-          </label>
-          <label class="field">
-            <span>匹配来源</span>
-            <select id="dimensionFilter"></select>
-          </label>
-          <label class="field">
-            <span>片段类型</span>
-            <select id="behaviorFilter"></select>
-          </label>
-          <label class="field">
-            <span>置信度</span>
-            <select id="confidenceFilter">
-              <option value="high" selected>只看 high</option>
-              <option value="high,medium">high + medium</option>
-              <option value="">全部</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>最低相似度</span>
-            <input id="scoreFilter" type="range" min="0" max="1" step="0.01" value="0" />
-            <output id="scoreValue">0.00</output>
-          </label>
-          <label class="field">
-            <span>搜索孩子/视频</span>
-            <input id="trackSearch" type="search" placeholder="例如 严婉旖 或 08:25" />
-          </label>
-          <div class="note">
-            当前结果按人脸相似度排序；low 结果建议仅作排查，不作为确认片段。
-          </div>
-        </aside>
-
+      <section class="review-layout">
         <section class="review-pane">
           <div class="pane-toolbar">
             <div>
               <h2>匹配片段</h2>
               <p id="resultCount">0 条结果</p>
             </div>
-            <div class="sort-control">
-              <label for="sortSelect">排序</label>
-              <select id="sortSelect">
-                <option value="score">相似度最高</option>
-                <option value="time">时间最早</option>
-                <option value="track">儿童</option>
-              </select>
-            </div>
           </div>
           <div class="moment-grid" id="momentGrid"></div>
         </section>
-      </section>
 
-      <section class="detail" id="detailPanel" aria-label="片段详情">
-        <div class="detail-main">
-          <video id="detailVideo" controls playsinline></video>
-          <img id="detailImage" alt="匹配片段缩略图" />
-          <div class="audit-overlay" id="auditOverlay" aria-hidden="true"></div>
-        </div>
-        <div class="detail-meta">
-          <p class="eyebrow">Selected Moment</p>
-          <h2 id="detailTitle">请选择一个匹配片段</h2>
-          <p id="detailDescription">点击上方任意卡片，可查看视频、匹配分数和定位框。</p>
-          <dl class="kv">
-            <div><dt>视频</dt><dd id="detailVideoName">-</dd></div>
-            <div><dt>时间</dt><dd id="detailTime">-</dd></div>
-            <div><dt>儿童</dt><dd id="detailTrack">-</dd></div>
-            <div><dt>定位信息</dt><dd id="detailSources">-</dd></div>
-            <div><dt>匹配来源</dt><dd id="detailBehavior">-</dd></div>
-            <div><dt>相似度</dt><dd id="detailScore">-</dd></div>
-            <div><dt>质量</dt><dd id="detailQuality">-</dd></div>
-            <div><dt>帧状态</dt><dd id="detailFrameQuality">-</dd></div>
-          </dl>
-          <div class="assignment-actions">
-            <button id="assignSelectedButton" type="button">全自动模式</button>
-            <button id="removeAssignmentButton" type="button">取消本机确认</button>
+        <section class="detail" id="detailPanel" aria-label="片段详情">
+          <h2 class="detail-child-title" id="childPortraitName">请选择儿童</h2>
+          <div class="detail-main">
+            <video id="detailVideo" controls playsinline></video>
+            <img id="detailImage" alt="匹配片段缩略图" />
+            <div class="audit-overlay" id="auditOverlay" aria-hidden="true"></div>
           </div>
-        </div>
+          <div class="detail-meta">
+            <p class="eyebrow">Selected Moment</p>
+            <h2 id="detailTitle">请选择一个匹配片段</h2>
+            <section class="behavior-card" id="detailDescription" aria-label="行为观察">
+              <span class="behavior-label">行为观察</span>
+              <p class="behavior-caption">点击左侧任意片段，可查看视频、匹配分数和定位框。</p>
+            </section>
+            <dl class="kv">
+              <div><dt>视频</dt><dd id="detailVideoName">-</dd></div>
+              <div><dt>时间</dt><dd id="detailTime">-</dd></div>
+              <div><dt>儿童</dt><dd id="detailTrack">-</dd></div>
+              <div><dt>定位信息</dt><dd id="detailSources">-</dd></div>
+              <div><dt>匹配来源</dt><dd id="detailBehavior">-</dd></div>
+              <div><dt>相似度</dt><dd id="detailScore">-</dd></div>
+              <div><dt>精彩度</dt><dd id="detailQuality">-</dd></div>
+              <div><dt>行为置信</dt><dd id="detailFrameQuality">-</dd></div>
+            </dl>
+            <div class="assignment-actions">
+              <button id="assignSelectedButton" type="button">全自动模式</button>
+              <button id="removeAssignmentButton" type="button">取消本机确认</button>
+            </div>
+            <div class="child-portrait detail-portrait" id="childPortrait">
+              <div class="portrait-pair">
+                <figure>
+                  <img id="childPortraitEntryImage" alt="儿童入园照" />
+                  <figcaption>入园</figcaption>
+                </figure>
+                <figure>
+                  <img id="childPortraitExitImage" alt="儿童离园照" />
+                  <figcaption>离园</figcaption>
+                </figure>
+              </div>
+            </div>
+          </div>
+        </section>
       </section>
     </main>
 
@@ -181,6 +179,7 @@
           </div>
           <p class="identity-line"></p>
           <p class="quality-line"></p>
+          <div class="moment-meta-line"></div>
           <p class="time"></p>
           <p class="desc"></p>
           <button class="assign-card-button" type="button">全自动模式</button>
@@ -191,6 +190,6 @@
     <script>
       window.PICTALE_ASSET_BASE = "https://objectstorageapi.hzh.sealos.run/02zuxsxu-temps";
     </script>
-    <script src="./app.js?v=yantian-519-oss-20260522"></script>
+    <script src="./app.js?v=prompt-v3-final-233956"></script>
   </body>
 </html>

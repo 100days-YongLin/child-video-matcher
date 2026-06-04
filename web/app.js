@@ -11,6 +11,7 @@ const assignmentStorageKey = "pictale-child-review-assignments-v1";
 const assetBase = String(window.PICTALE_ASSET_BASE || "").replace(/\/+$/, "");
 const emptyPortrait =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Crect width='200' height='200' fill='%23e8ecef'/%3E%3C/svg%3E";
+const excludedChildKeys = new Set(["Yantian-519::严婉旖"]);
 
 function basename(path) {
   return String(path || "").split(/[\\/]/).filter(Boolean).pop() || "";
@@ -57,6 +58,24 @@ function rosterKey(className, childName) {
 function childFromKey(key) {
   if (!key) return null;
   return state.roster.find((child) => child.key === key) || null;
+}
+
+function isExcludedMoment(moment) {
+  return excludedChildKeys.has(childKey(moment)) || excludedChildKeys.has(candidateChildKey(moment));
+}
+
+function setPortraitImage(image, src, alt) {
+  if (!image) return;
+  image.onload = null;
+  image.onerror = null;
+  image.alt = alt;
+  image.src = emptyPortrait;
+  if (!src) return;
+  image.onerror = () => {
+    image.onerror = null;
+    image.src = emptyPortrait;
+  };
+  image.src = src;
 }
 
 function loadAssignments() {
@@ -124,6 +143,14 @@ function parseBBoxValue(value) {
   } catch {
     return [];
   }
+}
+
+function childNamedText(text, childName) {
+  if (!text || !childName) return text || "";
+  return String(text)
+    .replaceAll("目标孩子", childName)
+    .replaceAll("目标儿童", childName)
+    .replaceAll("目标幼儿", childName);
 }
 
 function sameBBox(a, b) {
@@ -204,6 +231,10 @@ function normalizeMoment(row, index) {
   const identityClass = row.identity_class || (row.child_name ? "Yantian-519" : "");
   const startSec = Number(row.start_sec || 0);
   const endSec = Number(row.end_sec || 0);
+  const behaviorPrimary = row.behavior_primary || "";
+  const behaviorLabel = row.behavior_interaction_type || behaviorPrimary || "";
+  const parentCaption = row.parent_caption || "";
+  const parentTitle = row.parent_title || "";
   return {
     id: `${row.anonymous_child_id || row.child_name || "child"}-${row.video_name || videoName}-${row.start_sec}-${index}`,
     dataMode: isChildMatch ? "child_face_scan_519" : "moment_review",
@@ -222,10 +253,10 @@ function normalizeMoment(row, index) {
     primaryDimension: row.primary_dimension || (isChildMatch ? "Face" : ""),
     primaryDimensionName: row.primary_dimension_name || row.primary_dimension || (isChildMatch ? "人脸匹配" : ""),
     secondaryDimensions: row.secondary_dimensions,
-    socialBehavior: row.social_behavior || (isChildMatch ? `${identityConfidence || "low"} 置信` : "未分类"),
+    socialBehavior: behaviorLabel || row.social_behavior || (isChildMatch ? `${identityConfidence || "low"} 置信` : "未分类"),
     socialTags: row.social_tags || "",
-    description: row.description || row.evidence || "",
-    socialDescription: row.social_description || row.evidence || "",
+    description: parentCaption || childNamedText(behaviorPrimary, row.child_name || identityCandidate) || row.description || row.evidence || "",
+    socialDescription: parentCaption || childNamedText(behaviorPrimary, row.child_name || identityCandidate) || row.social_description || row.evidence || "",
     thumbnailUrl: assetUrl(row.thumbnail, "thumbnails"),
     clipUrl: assetUrl(row.clip, "clips"),
     notes: row.notes,
@@ -239,6 +270,17 @@ function normalizeMoment(row, index) {
     identityMargin: Number(row.face_margin || 0),
     identityEvidence: row.identity_evidence || row.evidence || "",
     identityMethod: row.identity_method || (isChildMatch ? "full_video_face_scan" : ""),
+    behaviorPrimary: childNamedText(behaviorPrimary, row.child_name || identityCandidate),
+    behaviorLabels: parseJsonArray(row.behavior_labels),
+    behaviorInteractionType: row.behavior_interaction_type || "",
+    behaviorSceneSummary: childNamedText(row.behavior_scene_summary || "", row.child_name || identityCandidate),
+    parentTitle,
+    parentCaption,
+    highlightScore: Number(row.highlight_score || 0),
+    highlightLevel: row.highlight_level || "",
+    behaviorConfidence: row.behavior_confidence || "",
+    behaviorEvidence: childNamedText(row.behavior_evidence || "", row.child_name || identityCandidate),
+    behaviorNeedsReview: String(row.behavior_needs_review || "").toLowerCase() === "true",
     decodeValidRatio: Number(row.decode_valid_ratio || 0),
     targetQuality: Number(row.target_quality || 0),
     visualQuality: Number(row.visual_quality || 0),
@@ -264,51 +306,14 @@ function normalizeMoment(row, index) {
 
 async function loadData() {
   const cacheBust = `?v=${Date.now()}`;
-  const childMatchesCsv = await fetch(`/outputs/yantian_519_full_video_face_scan_clips/child_video_matches_confident_dedup.csv${cacheBust}`).catch(() => null);
-  const curatedFinalCsv = await fetch(`/outputs/curated_final/moments.csv${cacheBust}`).catch(() => null);
-  const curatedCsv = await fetch(`/outputs/curated/moments.csv${cacheBust}`).catch(() => null);
-  const auditedIdentityCsv = await fetch(`/outputs/quality_full2/moments_identity_audited.csv${cacheBust}`).catch(() => null);
-  const qualityIdentityCsv = await fetch(`/outputs/quality_full2/moments_identity_propagated.csv${cacheBust}`).catch(() => null);
-  const qualityCsv = await fetch(`/outputs/quality_full2/moments.csv${cacheBust}`).catch(() => null);
-  const identityCsv = await fetch(`/outputs/moments_identity_propagated.csv${cacheBust}`).catch(() => null);
-  const childMatchesSummary = await fetch(`/outputs/yantian_519_full_video_face_scan_clips/summary.json${cacheBust}`).catch(() => null);
-  const qualitySummary = await fetch(`/outputs/quality_full2/summary.json${cacheBust}`).catch(() => null);
-  const defaultSummary = await fetch(`/outputs/summary.json${cacheBust}`).catch(() => null);
-  const selectedCsv =
-    childMatchesCsv && childMatchesCsv.ok
-      ? childMatchesCsv
-      : curatedFinalCsv && curatedFinalCsv.ok
-      ? curatedFinalCsv
-      : curatedCsv && curatedCsv.ok
-      ? curatedCsv
-      : auditedIdentityCsv && auditedIdentityCsv.ok
-      ? auditedIdentityCsv
-      : qualityIdentityCsv && qualityIdentityCsv.ok
-      ? qualityIdentityCsv
-      : qualityCsv && qualityCsv.ok
-      ? qualityCsv
-      : identityCsv && identityCsv.ok
-        ? identityCsv
-        : null;
-  const [fallbackCsv, rosterResponse, summaryResponse] = await Promise.all([
-    selectedCsv ? Promise.resolve(selectedCsv) : fetch(`/outputs/moments.csv${cacheBust}`),
-    fetch(`/outputs/roster.csv${cacheBust}`).catch(() => null),
-    Promise.resolve(childMatchesSummary && childMatchesSummary.ok ? childMatchesSummary : qualitySummary && qualitySummary.ok ? qualitySummary : defaultSummary),
-  ]);
-  if (!fallbackCsv.ok) {
-    throw new Error("没有找到 outputs/moments.csv，请先运行分析脚本。");
+  const dataCsv = await fetch(`/outputs/yantian_519_full_video_face_scan_clips/child_video_matches_behavior.csv${cacheBust}`);
+  const summaryResponse = await fetch(`/outputs/yantian_519_full_video_face_scan_clips/summary.json${cacheBust}`).catch(() => null);
+  if (!dataCsv.ok) {
+    throw new Error("没有找到 5.19 行为分析数据，请确认 child_video_matches_behavior.csv 已部署。");
   }
-  const csvText = await fallbackCsv.text();
-  state.moments = parseCsv(csvText).map(normalizeMoment);
-  if (rosterResponse && rosterResponse.ok) {
-    const rosterText = await rosterResponse.text();
-    state.roster = parseCsv(rosterText).map((row) => ({
-      key: rosterKey(row.class_name, row.child_name),
-      className: row.class_name,
-      name: row.child_name,
-      faceUrl: assetUrl(row.face_path, "roster_faces"),
-    }));
-  }
+  const csvText = await dataCsv.text();
+  state.moments = parseCsv(csvText).map(normalizeMoment).filter((moment) => !isExcludedMoment(moment));
+  state.roster = [];
   const rosterByKey = new Map(state.roster.map((child) => [child.key, child]));
   state.moments.forEach((moment) => {
     const name = moment.identityCandidate || moment.identityDebugCandidate;
@@ -331,6 +336,7 @@ async function loadData() {
     state.moments.forEach((moment) => {
       if (!moment.identityCandidate || !moment.identityClass) return;
       const key = rosterKey(moment.identityClass, moment.identityCandidate);
+      if (excludedChildKeys.has(key)) return;
       childrenByKey.set(key, {
         key,
         className: moment.identityClass,
@@ -419,6 +425,13 @@ function identityEvidenceText(moment, options = {}) {
 }
 
 function identityEvidenceText(moment, options = {}) {
+  if (moment.behaviorPrimary || moment.parentCaption) {
+    const score = moment.highlightScore ? ` / 精彩度 ${moment.highlightScore.toFixed(2)}` : "";
+    const level = moment.highlightLevel ? ` / ${moment.highlightLevel}` : "";
+    const confidence = moment.behaviorConfidence ? ` / 行为置信 ${moment.behaviorConfidence}` : "";
+    const text = moment.behaviorPrimary || moment.parentCaption;
+    return options.compact ? `${text}${score}${level}${confidence}` : moment.parentCaption || text;
+  }
   const confidence = moment.identityConfidence || "low";
   const score = moment.identityScore ? moment.identityScore.toFixed(3) : "-";
   const margin = moment.identityMargin ? moment.identityMargin.toFixed(3) : "-";
@@ -451,6 +464,48 @@ function qualityText(moment) {
   ].join(" · ");
 }
 
+function levelClass(level) {
+  if (level === "高") return "is-high";
+  if (level === "中") return "is-medium";
+  if (level === "低") return "is-low";
+  return "";
+}
+
+function renderDetailPill(element, text, level) {
+  element.textContent = "";
+  element.className = "";
+  const pill = document.createElement("span");
+  pill.className = ["detail-pill", levelClass(level)].filter(Boolean).join(" ");
+  pill.textContent = text || "-";
+  element.appendChild(pill);
+}
+
+function renderBehaviorCard(moment, parts) {
+  const container = $("detailDescription");
+  container.innerHTML = "";
+  const caption = moment.parentCaption || moment.behaviorPrimary || parts[0] || "暂无行为观察";
+  const evidence = moment.behaviorEvidence || "";
+  const audit = sameFrameAuditText(moment);
+
+  const label = document.createElement("span");
+  label.className = "behavior-label";
+  label.textContent = "行为观察";
+  container.appendChild(label);
+
+  const captionNode = document.createElement("p");
+  captionNode.className = "behavior-caption";
+  captionNode.textContent = caption;
+  container.appendChild(captionNode);
+
+  const meta = [evidence ? `依据：${evidence}` : "", audit].filter(Boolean);
+  if (meta.length) {
+    const evidenceNode = document.createElement("p");
+    evidenceNode.className = "behavior-evidence";
+    evidenceNode.textContent = meta.join("；");
+    container.appendChild(evidenceNode);
+  }
+}
+
 function childLabel(child) {
   if (child.count) return `${child.name} · ${child.className} · ${child.count} 个高置信片段`;
   if (child.candidateCount) return `${child.name} · ${child.className} · 暂无确认片段`;
@@ -467,7 +522,8 @@ function childLabel(child) {
 }
 
 function selectedRosterChild() {
-  const key = $("childFilter").value;
+  const selectedKey = state.selected ? childKey(state.selected) || candidateChildKey(state.selected) : "";
+  const key = selectedKey || $("childFilter").value;
   return state.roster.find((child) => child.key === key) || null;
 }
 
@@ -475,6 +531,16 @@ function confidenceAllows(moment) {
   const confidenceFilter = $("confidenceFilter")?.value || "";
   if (!confidenceFilter) return true;
   return new Set(confidenceFilter.split(",")).has(moment.identityConfidence || "");
+}
+
+function commentAllows(moment) {
+  const filter = $("commentFilter")?.value || "";
+  const hasComment = Boolean(moment.parentCaption || moment.behaviorPrimary);
+  if (!filter) return true;
+  if (filter === "commented") return hasComment;
+  if (filter === "high") return hasComment && moment.highlightLevel === "高";
+  if (filter === "medium-high") return hasComment && new Set(["中", "高"]).has(moment.highlightLevel);
+  return true;
 }
 
 function populateChildFilter() {
@@ -485,6 +551,7 @@ function populateChildFilter() {
   state.moments.forEach((moment) => {
     if (selectedVideo && moment.videoName !== selectedVideo) return;
     if (!confidenceAllows(moment)) return;
+    if (!commentAllows(moment)) return;
     const key = childKey(moment);
     if (!key) return;
     counts.set(key, (counts.get(key) || 0) + 1);
@@ -492,6 +559,7 @@ function populateChildFilter() {
   const candidateCounts = new Map();
   state.moments.forEach((moment) => {
     if (selectedVideo && moment.videoName !== selectedVideo) return;
+    if (!commentAllows(moment)) return;
     const key = candidateChildKey(moment);
     if (!key) return;
     candidateCounts.set(key, (candidateCounts.get(key) || 0) + 1);
@@ -518,18 +586,11 @@ function populateChildFilter() {
 
 function childPreviewRows() {
   const selectedVideo = $("videoFilter").value;
-  const selectedChild = $("childFilter").value;
-  const showCandidatePool = Boolean(selectedChild && $("candidatePoolToggle")?.checked);
-  if (selectedChild) {
-    return state.moments
-      .filter((moment) => confidenceAllows(moment))
-      .filter((moment) => childKey(moment) === selectedChild || (showCandidatePool && candidateChildKey(moment) === selectedChild))
-      .sort((a, b) => b.score - a.score);
-  }
   const bestByChild = new Map();
   state.moments.forEach((moment) => {
     if (selectedVideo && moment.videoName !== selectedVideo) return;
     if (!confidenceAllows(moment)) return;
+    if (!commentAllows(moment)) return;
     const key = childKey(moment);
     if (!key) return;
     const previous = bestByChild.get(key);
@@ -550,7 +611,6 @@ function renderChildPreviews() {
   container.innerHTML = "";
 
   rows.forEach((moment, index) => {
-    const isChildPicker = !selected;
     const button = document.createElement("button");
     button.type = "button";
     button.className = "child-preview";
@@ -561,13 +621,13 @@ function renderChildPreviews() {
     const confidenceText = confirmedKey ? "高置信" : "未确认候选";
     button.setAttribute("aria-pressed", String(previewKey === selected));
     button.innerHTML = `
-      <img src="${isChildPicker ? rosterFaceUrl(previewClass, previewName) : moment.thumbnailUrl}" alt="${previewName} 预览" />
-      <strong>${isChildPicker ? previewName : moment.socialBehavior}</strong>
-      <span>${isChildPicker ? `${previewClass} · ${confidenceText} · ${moment.score.toFixed(2)}` : `${formatTime(moment.startSec)} · ${moment.personClusterId} · ${confidenceText}`}</span>
+      <img src="${rosterFaceUrl(previewClass, previewName)}" alt="${previewName} 名单照片" />
+      <strong>${previewName}</strong>
+      <span>${previewClass} · ${confidenceText} · ${moment.score.toFixed(2)}</span>
     `;
     button.addEventListener("click", () => {
       $("childFilter").value = previewKey;
-      selectMoment(moment, false);
+      selectFirstFilteredMoment();
     });
     container.appendChild(button);
   });
@@ -600,6 +660,7 @@ function filteredMoments() {
       if (!showCandidatePool || candidateChildKey(moment) !== child) return false;
     }
     if (allowedConfidence && !allowedConfidence.has(moment.identityConfidence || "")) return false;
+    if (!commentAllows(moment)) return false;
     if (dimension && moment.primaryDimensionName !== dimension) return false;
     if (behavior && moment.socialBehavior !== behavior) return false;
     if (moment.score < minScore) return false;
@@ -617,6 +678,14 @@ function filteredMoments() {
   });
 
   return rows.sort((a, b) => {
+    if (sort === "highlight") {
+      const levelRank = { 高: 3, 中: 2, 低: 1 };
+      return (
+        (levelRank[b.highlightLevel] || 0) - (levelRank[a.highlightLevel] || 0) ||
+        (b.highlightScore || 0) - (a.highlightScore || 0) ||
+        b.score - a.score
+      );
+    }
     if (sort === "time") return a.startSec - b.startSec;
     if (sort === "track") return a.trackId - b.trackId || b.score - a.score;
     return b.score - a.score;
@@ -672,33 +741,35 @@ function renderChildSummary() {
   const portraitName = $("childPortraitName");
 
   if (rosterChild) {
-    entryPortrait.src = rosterChild.className === "Yantian-519" ? yantianFaceUrl(rosterChild.name, "入园") : rosterChild.faceUrl;
-    entryPortrait.alt = `${rosterChild.name} 入园照`;
-    exitPortrait.src = rosterChild.className === "Yantian-519" ? yantianFaceUrl(rosterChild.name, "离园") : emptyPortrait;
-    exitPortrait.alt = `${rosterChild.name} 离园照`;
+    const entryUrl = rosterChild.className === "Yantian-519" ? yantianFaceUrl(rosterChild.name, "入园") : rosterChild.faceUrl;
+    const exitUrl = rosterChild.className === "Yantian-519" ? yantianFaceUrl(rosterChild.name, "离园") : "";
+    setPortraitImage(entryPortrait, entryUrl, `${rosterChild.name} 入园照`);
+    setPortraitImage(exitPortrait, exitUrl, `${rosterChild.name} 离园照`);
     portraitName.textContent = `${rosterChild.name} · ${rosterChild.className}`;
   } else {
-    entryPortrait.src = emptyPortrait;
-    entryPortrait.alt = "请选择儿童";
-    exitPortrait.src = emptyPortrait;
-    exitPortrait.alt = "请选择儿童";
+    setPortraitImage(entryPortrait, "", "请选择儿童");
+    setPortraitImage(exitPortrait, "", "请选择儿童");
     portraitName.textContent = "请选择儿童";
   }
 
-  $("childSummaryName").textContent = rosterChild
-    ? `${rosterChild.name} · ${rosterChild.className}`
-    : selected
-      ? identityLabel(selected) || selected.personClusterId
-      : $("videoFilter").value
-        ? `当前视频全部儿童`
-        : "请选择儿童";
-  $("childSummaryMoments").textContent = child ? rows.length : filteredCount;
-  $("childSummaryBehaviors").textContent = behaviorText;
-  $("childSummaryText").textContent = selected
-    ? `已选择 ${rosterChild?.name || selected.identityCandidate}。默认展示 high 置信度片段，可在左侧切换 high + medium 或全部。`
-    : rosterChild
-      ? `已选择 ${rosterChild.name}。如果默认 high 下没有结果，请切换到 high + medium 或全部排查。`
-      : "先选择一个孩子，查看该孩子匹配到的视频片段。";
+  if ($("childSummaryName")) {
+    $("childSummaryName").textContent = rosterChild
+      ? `${rosterChild.name} · ${rosterChild.className}`
+      : selected
+        ? identityLabel(selected) || selected.personClusterId
+        : $("videoFilter").value
+          ? `当前视频全部儿童`
+          : "请选择儿童";
+  }
+  if ($("childSummaryMoments")) $("childSummaryMoments").textContent = child ? rows.length : filteredCount;
+  if ($("childSummaryBehaviors")) $("childSummaryBehaviors").textContent = behaviorText;
+  if ($("childSummaryText")) {
+    $("childSummaryText").textContent = selected
+      ? `已选择 ${rosterChild?.name || selected.identityCandidate}。默认展示 high 置信度片段，可在左侧切换 high + medium 或全部。`
+      : rosterChild
+        ? `已选择 ${rosterChild.name}。如果默认 high 下没有结果，请切换到 high + medium 或全部排查。`
+        : "先选择一个孩子，查看该孩子匹配到的视频片段。";
+  }
   renderChildPreviews();
 }
 
@@ -745,6 +816,7 @@ function renderMoments() {
     const tag = node.querySelector(".tag");
     const identity = node.querySelector(".identity-line");
     const quality = node.querySelector(".quality-line");
+    const metaLine = node.querySelector(".moment-meta-line");
     const time = node.querySelector(".time");
     const desc = node.querySelector(".desc");
     const badge = node.querySelector(".score-badge");
@@ -757,14 +829,33 @@ function renderMoments() {
     nameBadge.className = "name-badge";
     nameBadge.textContent = moment.identityCandidate || moment.childName || moment.personClusterId;
     button.appendChild(nameBadge);
-    title.textContent = identityLabel(moment) || `${moment.personClusterId}`;
+    title.textContent = moment.parentTitle || identityLabel(moment) || `${moment.personClusterId}`;
     tag.textContent = moment.socialBehavior;
-    identity.textContent = [identityEvidenceText(moment, { compact: true }), sameFrameAuditText(moment)].filter(Boolean).join(" ");
-    quality.textContent = qualityText(moment);
+    identity.textContent = moment.parentCaption || moment.behaviorPrimary || moment.socialDescription || moment.description || "";
+    quality.textContent = "";
+    metaLine.innerHTML = "";
+    [
+      moment.highlightLevel ? `精彩度 ${moment.highlightScore ? moment.highlightScore.toFixed(2) : moment.highlightLevel}` : "",
+      moment.highlightLevel || "",
+      moment.behaviorConfidence ? `行为置信 ${moment.behaviorConfidence}` : "",
+    ].filter(Boolean).forEach((text) => {
+      const chip = document.createElement("span");
+      chip.className = "moment-chip";
+      chip.textContent = text;
+      metaLine.appendChild(chip);
+    });
     time.textContent = `${formatTime(moment.startSec)} - ${formatTime(moment.endSec)} · ${moment.durationSec.toFixed(1)}s`;
-    desc.textContent = moment.socialDescription || moment.description;
+    desc.textContent = moment.behaviorEvidence ? `依据：${moment.behaviorEvidence}` : "";
     badge.textContent = moment.score.toFixed(2);
-    button.addEventListener("click", () => selectMoment(moment));
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-label", `${title.textContent}，点击查看详情`);
+    card.addEventListener("click", () => selectMoment(moment));
+    card.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      selectMoment(moment);
+    });
     assignButton.disabled = true;
     assignButton.textContent = "全自动模式";
     assignButton.addEventListener("click", () => {
@@ -778,8 +869,14 @@ function renderMoments() {
 
 function selectMoment(moment, shouldScroll = true) {
   state.selected = moment;
-  $("detailTitle").textContent = `${identityLabel(moment) || moment.personClusterId} · ${moment.identityMethod === "full_video_face_scan" ? "人脸匹配" : moment.socialBehavior}`;
-  $("detailDescription").textContent = [identityEvidenceText(moment), sameFrameAuditText(moment), moment.socialDescription || moment.description || moment.notes || ""].filter(Boolean).join("；");
+  $("detailTitle").textContent = moment.parentTitle
+    ? `${moment.parentTitle} · ${identityLabel(moment) || moment.personClusterId}`
+    : `${identityLabel(moment) || moment.personClusterId} · ${moment.identityMethod === "full_video_face_scan" ? "人脸匹配" : moment.socialBehavior}`;
+  const detailParts =
+    moment.parentCaption || moment.behaviorPrimary
+      ? [moment.parentCaption || moment.behaviorPrimary, moment.behaviorEvidence ? `依据：${moment.behaviorEvidence}` : "", sameFrameAuditText(moment)]
+      : [identityEvidenceText(moment), sameFrameAuditText(moment), moment.socialDescription || moment.description || moment.notes || ""];
+  renderBehaviorCard(moment, detailParts.filter(Boolean));
   $("detailVideoName").textContent = moment.videoName;
   $("detailTime").textContent = `${formatTime(moment.startSec)} - ${formatTime(moment.endSec)}`;
   $("detailTrack").textContent = childKey(moment)
@@ -788,11 +885,11 @@ function selectMoment(moment, shouldScroll = true) {
   $("detailSources").textContent = moment.dataMode === "child_face_scan_519" ? "绿色框为定位到的人脸位置" : (moment.sourceTrackIds || `Track ${moment.trackId}`);
   $("detailBehavior").textContent = moment.dataMode === "child_face_scan_519" ? "全视频人脸扫描" : `${moment.socialBehavior} · ${moment.primaryDimensionName}`;
   $("detailScore").textContent = moment.score.toFixed(4);
-  $("detailQuality").textContent = qualityText(moment) || "-";
-  $("detailFrameQuality").textContent =
-    moment.frameGrayStd || moment.frameSaturation
-      ? `灰度σ ${moment.frameGrayStd.toFixed(1)} · 饱和度 ${moment.frameSaturation.toFixed(1)}`
-      : "-";
+  const highlightText = moment.highlightLevel
+    ? `${moment.highlightLevel}${moment.highlightScore ? ` · ${moment.highlightScore.toFixed(2)}` : ""}`
+    : "-";
+  renderDetailPill($("detailQuality"), highlightText, moment.highlightLevel);
+  renderDetailPill($("detailFrameQuality"), moment.behaviorConfidence || "-", moment.behaviorConfidence);
 
   const video = $("detailVideo");
   const image = $("detailImage");
@@ -890,6 +987,10 @@ function bindControls() {
     populateChildFilter();
     selectFirstFilteredMoment();
   });
+  $("commentFilter").addEventListener("change", () => {
+    populateChildFilter();
+    selectFirstFilteredMoment();
+  });
 
   ["dimensionFilter", "behaviorFilter", "scoreFilter", "trackSearch", "sortSelect"].forEach((id) => {
     $(id).addEventListener("input", renderMoments);
@@ -904,8 +1005,7 @@ async function init() {
     populateFilters();
     updateMetrics();
     bindControls();
-    renderMoments();
-    if (state.moments[0]) selectMoment(state.moments[0], false);
+    selectFirstFilteredMoment();
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     $("dataStatus").textContent = "数据已加载";
   } catch (error) {
