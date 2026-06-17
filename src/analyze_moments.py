@@ -250,67 +250,142 @@ def iter_sampled_frame_batches_ffmpeg(
     sample_fps: float,
     max_seconds: float | None,
     batch_size: int,
+    windows: list[tuple[float, float]] | None = None,
 ) -> Iterator[list[tuple[int, float, np.ndarray]]]:
     width = int(info["width"] or 0)
     height = int(info["height"] or 0)
     source_fps = float(info["fps"] or 25.0)
+    duration = float(info.get("duration_sec") or 0.0)
     if width <= 0 or height <= 0:
         return
 
     frame_size = width * height * 3
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    if windows:
+        decode_windows = normalize_time_windows(windows, duration=duration, max_seconds=max_seconds)
+    else:
+        end = min(duration, max_seconds) if max_seconds and duration else (max_seconds or duration)
+        decode_windows = [(0.0, float(end))] if end else [(0.0, duration)]
 
     with SafeVideoPath(video_path) as safe_video_path:
-        for hwaccel_args in (["-hwaccel", "cuda"], []):
-            cmd = [
-                ffmpeg,
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                *hwaccel_args,
-                "-i",
-                str(safe_video_path),
-            ]
-            if max_seconds:
-                cmd += ["-t", f"{max_seconds:.3f}"]
-            cmd += [
-                "-vf",
-                f"fps={sample_fps}",
-                "-pix_fmt",
-                "bgr24",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ]
-            proc: subprocess.Popen[bytes] | None = None
-            yielded = False
-            try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                assert proc.stdout is not None
-                sample_index = 0
-                batch: list[tuple[int, float, np.ndarray]] = []
-                while True:
-                    raw = proc.stdout.read(frame_size)
-                    if len(raw) != frame_size:
-                        break
-                    t = sample_index / sample_fps
-                    frame = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 3)).copy()
-                    batch.append((int(round(t * source_fps)), t, frame))
-                    sample_index += 1
-                    if len(batch) >= batch_size:
+        for window_start, window_end in decode_windows:
+            window_duration = max(0.0, window_end - window_start)
+            if window_duration <= 0:
+                continue
+            for hwaccel_args in (["-hwaccel", "cuda"], []):
+                cmd = [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    *hwaccel_args,
+                    "-ss",
+                    f"{window_start:.3f}",
+                    "-i",
+                    str(safe_video_path),
+                    "-t",
+                    f"{window_duration:.3f}",
+                    "-vf",
+                    f"fps={sample_fps}",
+                    "-pix_fmt",
+                    "bgr24",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ]
+                proc: subprocess.Popen[bytes] | None = None
+                yielded = False
+                try:
+                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    assert proc.stdout is not None
+                    sample_index = 0
+                    batch: list[tuple[int, float, np.ndarray]] = []
+                    while True:
+                        raw = proc.stdout.read(frame_size)
+                        if len(raw) != frame_size:
+                            break
+                        t = window_start + (sample_index / sample_fps)
+                        frame = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 3)).copy()
+                        batch.append((int(round(t * source_fps)), t, frame))
+                        sample_index += 1
+                        if len(batch) >= batch_size:
+                            yielded = True
+                            yield batch
+                            batch = []
+                    if batch:
                         yielded = True
                         yield batch
-                        batch = []
-                if batch:
-                    yielded = True
-                    yield batch
-                proc.stdout.close()
-                proc.wait(timeout=10)
-            except Exception:
-                if proc is not None:
-                    proc.kill()
-            if yielded:
-                break
+                    proc.stdout.close()
+                    proc.wait(timeout=10)
+                except Exception:
+                    if proc is not None:
+                        proc.kill()
+                if yielded:
+                    break
+
+
+def normalize_time_windows(
+    windows: list[tuple[float, float]],
+    duration: float,
+    max_seconds: float | None = None,
+) -> list[tuple[float, float]]:
+    normalized: list[tuple[float, float]] = []
+    hard_end = min(duration, max_seconds) if max_seconds and duration else (max_seconds or duration)
+    for start, end in sorted(windows):
+        start = max(0.0, float(start))
+        end = max(start, float(end))
+        if hard_end:
+            if start >= hard_end:
+                continue
+            end = min(end, hard_end)
+        if duration:
+            if start >= duration:
+                continue
+            end = min(end, duration)
+        if end > start:
+            normalized.append((start, end))
+    return normalized
+
+
+def load_windows_by_video(windows_json: Path | None, videos: list[Path]) -> dict[Path, list[tuple[float, float]]]:
+    if windows_json is None:
+        return {}
+    data = json.loads(windows_json.read_text(encoding="utf-8"))
+    if isinstance(data, dict) and isinstance(data.get("videos"), list):
+        entries = data["videos"]
+    elif isinstance(data, dict):
+        entries = [{"video": key, "windows": value} for key, value in data.items()]
+    elif isinstance(data, list):
+        entries = data
+    else:
+        raise ValueError(f"Unsupported windows JSON format: {windows_json}")
+
+    known: dict[str, Path] = {}
+    for video in videos:
+        known[str(video)] = video
+        known[str(video.resolve())] = video
+        known[video.name] = video
+        known[video.stem] = video
+
+    windows_by_video: dict[Path, list[tuple[float, float]]] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        key = str(entry.get("video") or entry.get("video_name") or entry.get("name") or "")
+        video = known.get(key) or known.get(Path(key).name) or known.get(Path(key).stem)
+        if video is None:
+            continue
+        parsed: list[tuple[float, float]] = []
+        for item in entry.get("windows", []):
+            if isinstance(item, dict):
+                start = item.get("start", item.get("start_sec"))
+                end = item.get("end", item.get("end_sec"))
+            else:
+                start, end = item[:2]
+            if start is not None and end is not None:
+                parsed.append((float(start), float(end)))
+        windows_by_video[video] = parsed
+    return windows_by_video
 
 
 def assign_detection_to_track(
@@ -354,6 +429,7 @@ def detect_tracks(
     max_area_ratio: float,
     device: str | None,
     yolo_batch: int,
+    windows: list[tuple[float, float]] | None = None,
 ) -> tuple[dict[int, Track], dict[str, Any]]:
     info = video_info(video_path)
     tracks: dict[int, Track] = {}
@@ -363,7 +439,19 @@ def detect_tracks(
     invalid_decode_frames = 0
     low_quality_targets = 0
     frame_diag = math.hypot(info["width"], info["height"]) or 1.0
-    frame_batches = iter_sampled_frame_batches_ffmpeg(video_path, info, sample_fps, max_seconds, yolo_batch)
+    decode_windows = normalize_time_windows(
+        windows or [],
+        duration=float(info.get("duration_sec") or 0.0),
+        max_seconds=max_seconds,
+    )
+    frame_batches = iter_sampled_frame_batches_ffmpeg(
+        video_path,
+        info,
+        sample_fps,
+        max_seconds,
+        yolo_batch,
+        windows=decode_windows or None,
+    )
     for batch in frame_batches:
         images = [frame for _, _, frame in batch]
         results = model.predict(
@@ -444,6 +532,10 @@ def detect_tracks(
     info["low_quality_targets_filtered"] = low_quality_targets
     info["tracking_mode"] = "batched_predict_light_reid"
     info["yolo_batch"] = yolo_batch
+    info["decode_windows"] = [
+        {"start_sec": round(start, 3), "end_sec": round(end, 3)}
+        for start, end in decode_windows
+    ]
     info["child_filter"] = {
         "max_height_ratio": max_height_ratio,
         "max_area_ratio": max_area_ratio,
@@ -1037,6 +1129,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num-shards", default=1, type=int, help="Split videos across workers.")
     parser.add_argument("--shard-index", default=0, type=int, help="Current worker shard index.")
     parser.add_argument("--max-seconds", default=None, type=float, help="Debug limit per video.")
+    parser.add_argument(
+        "--windows-json",
+        default=None,
+        type=Path,
+        help="Optional active windows JSON generated by tools/profile_video_activity.py.",
+    )
     parser.add_argument("--make-clips", action="store_true", help="Cut original-audio clips.")
     return parser.parse_args()
 
@@ -1053,12 +1151,17 @@ def main() -> None:
         videos = videos[: args.limit_videos]
     if not videos:
         raise SystemExit(f"No videos found in {args.input}")
+    windows_by_video = load_windows_by_video(args.windows_json, videos)
 
     model = YOLO(args.model)
     all_results: list[dict[str, Any]] = []
     all_moments: list[dict[str, Any]] = []
     for index, video_path in enumerate(videos, start=1):
-        print(f"[{index}/{len(videos)}] analyzing {video_path}")
+        print(f"[{index}/{len(videos)}] analyzing {video_path}", flush=True)
+        video_windows = windows_by_video.get(video_path)
+        if args.windows_json and not video_windows:
+            print(f"  no active windows found; skipping {video_path.name}", flush=True)
+            continue
         tracks, info = detect_tracks(
             video_path=video_path,
             model=model,
@@ -1070,6 +1173,7 @@ def main() -> None:
             max_area_ratio=args.max_area_ratio,
             device=args.device,
             yolo_batch=args.yolo_batch,
+            windows=video_windows,
         )
         raw_track_count = len(tracks)
         frame_diag = math.hypot(info["width"], info["height"]) or 1.0
@@ -1099,6 +1203,7 @@ def main() -> None:
         "input": str(args.input),
         "output": str(output_dir),
         "model": args.model,
+        "windows_json": str(args.windows_json) if args.windows_json else None,
         "development_dimensions": DEVELOPMENT_DIMENSIONS,
         "results": all_results,
         "limitations": [
