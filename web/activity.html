@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>活跃窗口预筛 · 盐田监控算法</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./styles.css?v=activity-review-20260617" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div>
+        <p class="eyebrow">Yantian 2026-06-01</p>
+        <h1>活跃窗口预筛</h1>
+      </div>
+      <div class="header-actions">
+        <a class="header-link" href="./child-clips.html">12秒片段</a>
+        <a class="header-link" href="./algorithm.html">算法流程</a>
+        <div class="status-pill" id="dataStatus">加载中</div>
+      </div>
+    </header>
+
+    <main class="shell activity-page">
+      <section class="activity-hero">
+        <div>
+          <p class="eyebrow">Active Windows Probe</p>
+          <h2>先用关键帧找值得分析的时间窗，再让主流程按窗口 seek 解码。</h2>
+          <p>
+            这个页面展示本轮小样本验证结果：2 个视频、关键帧运动预筛、窗口压缩比例、YOLO 实际处理帧数和缩略图抽查。
+          </p>
+        </div>
+        <div class="activity-command">
+          <span>当前参数</span>
+          <code id="parameterText">-</code>
+        </div>
+      </section>
+
+      <section class="metrics activity-metrics" aria-label="预筛指标">
+        <div class="metric">
+          <span>样本视频</span>
+          <strong id="metricVideos">0</strong>
+        </div>
+        <div class="metric">
+          <span>原始总时长</span>
+          <strong id="metricDuration">0m</strong>
+        </div>
+        <div class="metric">
+          <span>活跃总时长</span>
+          <strong id="metricActive">0m</strong>
+        </div>
+        <div class="metric">
+          <span>压缩后占比</span>
+          <strong id="metricRatio">0%</strong>
+        </div>
+      </section>
+
+      <section class="activity-layout">
+        <aside class="activity-list" aria-label="视频列表">
+          <div class="pane-toolbar">
+            <div>
+              <h2>视频样本</h2>
+              <p id="videoCount">0 个视频</p>
+            </div>
+          </div>
+          <div id="videoList" class="activity-video-list"></div>
+        </aside>
+
+        <section class="activity-detail" aria-label="预筛详情">
+          <div class="activity-detail-head">
+            <div>
+              <p class="eyebrow">Selected Video</p>
+              <h2 id="detailTitle">请选择视频</h2>
+            </div>
+            <div class="status-pill" id="detailRatio">-</div>
+          </div>
+
+          <div class="activity-stats-grid">
+            <div><span>原始时长</span><strong id="detailDuration">-</strong></div>
+            <div><span>活跃时长</span><strong id="detailActive">-</strong></div>
+            <div><span>窗口数</span><strong id="detailWindows">-</strong></div>
+            <div><span>处理帧数</span><strong id="detailFrames">-</strong></div>
+            <div><span>原始轨迹</span><strong id="detailTracks">-</strong></div>
+            <div><span>聚类</span><strong id="detailClusters">-</strong></div>
+          </div>
+
+          <section class="timeline-panel">
+            <div class="pane-toolbar">
+              <div>
+                <h2>时间窗</h2>
+                <p>绿色部分会进入 YOLO + 轨迹分析</p>
+              </div>
+            </div>
+            <div class="activity-timeline" id="timeline"></div>
+          </section>
+
+          <section class="window-panel">
+            <div class="pane-toolbar">
+              <div>
+                <h2>窗口明细</h2>
+                <p id="windowCount">0 个窗口</p>
+              </div>
+            </div>
+            <div class="window-table-wrap">
+              <table class="window-table">
+                <thead>
+                  <tr>
+                    <th>序号</th>
+                    <th>开始</th>
+                    <th>结束</th>
+                    <th>时长</th>
+                  </tr>
+                </thead>
+                <tbody id="windowRows"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="thumb-panel">
+            <div class="pane-toolbar">
+              <div>
+                <h2>活跃缩略图</h2>
+                <p>用于人工判断阈值是否过宽或过窄</p>
+              </div>
+            </div>
+            <div class="activity-thumbs" id="thumbGrid"></div>
+          </section>
+
+          <section class="thumb-panel">
+            <div class="pane-toolbar">
+              <div>
+                <h2>产出 Moments</h2>
+                <p id="momentCount">0 个片段</p>
+              </div>
+            </div>
+            <div class="moment-preview-grid" id="momentPreviewGrid"></div>
+          </section>
+        </section>
+      </section>
+    </main>
+
+    <script src="./activity.js?v=20260618-syntaxfix"></script>
+  </body>
+</html>

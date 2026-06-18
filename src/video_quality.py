@@ -182,10 +182,16 @@ class AccurateFrameReader:
         self.ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
         self._safe_ctx: SafeVideoPath | None = None
         self.safe_path: Path | None = None
+        self.width = 0
+        self.height = 0
 
     def __enter__(self) -> "AccurateFrameReader":
         self._safe_ctx = SafeVideoPath(self.video_path)
         self.safe_path = self._safe_ctx.__enter__()
+        cap = cv2.VideoCapture(str(self.safe_path))
+        self.width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        self.height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        cap.release()
         return self
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
@@ -199,10 +205,10 @@ class AccurateFrameReader:
             "-hide_banner",
             "-loglevel",
             "error",
-            "-ss",
-            f"{max(0.0, time_sec):.3f}",
             "-i",
             str(self.safe_path),
+            "-ss",
+            f"{max(0.0, time_sec):.3f}",
             "-frames:v",
             "1",
             "-f",
@@ -211,7 +217,10 @@ class AccurateFrameReader:
             "mjpeg",
             "pipe:1",
         ]
-        result = subprocess.run(cmd, capture_output=True, timeout=30)
+        try:
+            result = subprocess.run(cmd, capture_output=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            return None
         if result.returncode != 0 or not result.stdout:
             return None
         data = np.frombuffer(result.stdout, dtype=np.uint8)
@@ -222,6 +231,10 @@ class AccurateFrameReader:
         time_sec: float,
         offsets: tuple[float, ...] = (0.0, -0.8, 0.8, -1.6, 1.6, -2.5, 2.5),
     ) -> tuple[np.ndarray | None, float, FrameQuality | None]:
+        segment_result = self.read_valid_in_window(time_sec)
+        if segment_result[0] is not None and segment_result[2] is not None and segment_result[2].decode_valid:
+            return segment_result
+
         best_frame: np.ndarray | None = None
         best_time = max(0.0, time_sec)
         best_quality: FrameQuality | None = None
@@ -236,6 +249,56 @@ class AccurateFrameReader:
             if best_quality is None or quality.gray_std + quality.saturation > best_quality.gray_std + best_quality.saturation:
                 best_frame = frame
                 best_time = candidate_time
+                best_quality = quality
+        return best_frame, best_time, best_quality
+
+    def read_valid_in_window(
+        self,
+        time_sec: float,
+        duration: float = 8.0,
+        sample_fps: float = 0.5,
+    ) -> tuple[np.ndarray | None, float, FrameQuality | None]:
+        assert self.safe_path is not None
+        if self.width <= 0 or self.height <= 0:
+            return None, max(0.0, time_sec), None
+        frame_size = self.width * self.height * 3
+        start_time = max(0.0, time_sec)
+        cmd = [
+            self.ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{start_time:.3f}",
+            "-i",
+            str(self.safe_path),
+            "-t",
+            f"{max(0.1, duration):.3f}",
+            "-vf",
+            f"fps={sample_fps}",
+            "-pix_fmt",
+            "bgr24",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]
+        result = subprocess.run(cmd, capture_output=True, timeout=30)
+        if result.returncode != 0 or not result.stdout:
+            return None, start_time, None
+        best_frame: np.ndarray | None = None
+        best_time = start_time
+        best_quality: FrameQuality | None = None
+        total_frames = len(result.stdout) // frame_size
+        for index in range(total_frames):
+            raw = result.stdout[index * frame_size : (index + 1) * frame_size]
+            frame = np.frombuffer(raw, dtype=np.uint8).reshape((self.height, self.width, 3)).copy()
+            frame_time = start_time + index / max(0.001, sample_fps)
+            quality = frame_quality(frame)
+            if quality.decode_valid:
+                return frame, frame_time, quality
+            if best_quality is None or quality.gray_std + quality.saturation > best_quality.gray_std + best_quality.saturation:
+                best_frame = frame
+                best_time = frame_time
                 best_quality = quality
         return best_frame, best_time, best_quality
 

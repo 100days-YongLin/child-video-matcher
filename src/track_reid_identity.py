@@ -443,7 +443,14 @@ def run_identity(moments: list[dict[str, str]], gallery: dict[str, Any], args: a
                 t = float(sample.get("target_time_sec") or ((float(sample.get("start_sec") or 0.0) + float(sample.get("end_sec") or 0.0)) / 2.0))
                 for offset in offsets:
                     sample_t = max(0.0, t + offset)
-                    frame = frame_from_thumbnail(sample) if abs(offset) < 1e-6 else reader.read(sample_t)
+                    if abs(offset) < 1e-6:
+                        frame = frame_from_thumbnail(sample)
+                    else:
+                        frame, actual_time, quality = reader.read_valid_near(sample_t)
+                        sample_t = actual_time
+                        if quality is None or not quality.decode_valid:
+                            quality_reasons.append("frame_decode_invalid")
+                            continue
                     if frame is None:
                         continue
                     if not frame_quality(frame).decode_valid:

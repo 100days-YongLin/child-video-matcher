@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>儿童 12 秒精彩片段 MVP</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./styles.css?v=child-clips-20260618" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div>
+        <p class="eyebrow">Yantian 2026-06-01 · D09 MVP</p>
+        <h1>儿童 12 秒精彩片段</h1>
+      </div>
+      <div class="header-actions">
+        <a class="header-link" href="./activity.html">活跃窗口</a>
+        <a class="header-link" href="./algorithm.html">算法流程</a>
+        <div class="status-pill" id="dataStatus">加载中</div>
+      </div>
+    </header>
+
+    <main class="shell child-clips-page">
+      <section class="clip-overview" aria-label="MVP 指标">
+        <div class="metric">
+          <span>儿童候选</span>
+          <strong id="metricChildren">0</strong>
+        </div>
+        <div class="metric">
+          <span>精彩片段</span>
+          <strong id="metricMoments">0</strong>
+        </div>
+        <div class="metric">
+          <span>可播放视频</span>
+          <strong id="metricClips">0</strong>
+        </div>
+        <div class="metric">
+          <span>已确认儿童</span>
+          <strong id="metricConfirmed">0</strong>
+        </div>
+      </section>
+
+      <section class="child-clip-layout">
+        <aside class="child-sidebar" aria-label="儿童筛选">
+          <div class="pane-toolbar">
+            <div>
+              <h2>选择儿童</h2>
+              <p id="childCountText">0 个候选</p>
+            </div>
+          </div>
+          <label class="field compact-field">
+            <span>身份状态</span>
+            <select id="statusFilter">
+              <option value="">全部</option>
+              <option value="confirmed">只看已确认</option>
+              <option value="pending">待确认候选</option>
+              <option value="anonymous">匿名片段</option>
+            </select>
+          </label>
+          <label class="field compact-field">
+            <span>搜索</span>
+            <input id="childSearch" type="search" placeholder="孩子名、班级或轨迹 ID" />
+          </label>
+          <div class="child-list" id="childList"></div>
+        </aside>
+
+        <section class="clip-results" aria-label="精彩片段">
+          <div class="clip-results-head">
+            <div>
+              <p class="eyebrow">Selected Child</p>
+              <h2 id="selectedChildTitle">请选择儿童</h2>
+              <p id="selectedChildMeta">默认展示 D09 小样本跑通链路后的候选片段。</p>
+            </div>
+            <label class="field sort-field">
+              <span>排序</span>
+              <select id="sortSelect">
+                <option value="score" selected>精彩度最高</option>
+                <option value="time">时间最早</option>
+                <option value="confidence">置信度优先</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="clip-grid" id="clipGrid"></div>
+        </section>
+      </section>
+    </main>
+
+    <template id="childButtonTemplate">
+      <button class="child-select-card" type="button">
+        <span class="child-name"></span>
+        <small class="child-meta"></small>
+      </button>
+    </template>
+
+    <template id="clipCardTemplate">
+      <article class="clip-card">
+        <video controls playsinline preload="metadata"></video>
+        <div class="clip-card-body">
+          <div class="clip-title-row">
+            <h3></h3>
+            <span class="clip-status"></span>
+          </div>
+          <p class="clip-copy"></p>
+          <dl class="clip-kv">
+            <div><dt>时间</dt><dd class="clip-time"></dd></div>
+            <div><dt>视频</dt><dd class="clip-video"></dd></div>
+            <div><dt>轨迹</dt><dd class="clip-track"></dd></div>
+            <div><dt>分数</dt><dd class="clip-score"></dd></div>
+          </dl>
+          <p class="clip-evidence"></p>
+        </div>
+      </article>
+    </template>
+
+    <script src="./child-clips.js?v=20260618-mvp"></script>
+  </body>
+</html>

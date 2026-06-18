@@ -272,7 +272,8 @@ def iter_sampled_frame_batches_ffmpeg(
             window_duration = max(0.0, window_end - window_start)
             if window_duration <= 0:
                 continue
-            for hwaccel_args in (["-hwaccel", "cuda"], []):
+            hwaccel_options = ([],) if windows else (["-hwaccel", "cuda"], [])
+            for hwaccel_args in hwaccel_options:
                 cmd = [
                     ffmpeg,
                     "-hide_banner",
@@ -796,6 +797,7 @@ def score_windows(
     output_dir: Path,
     top_n: int,
     make_clips: bool,
+    debug_candidates: bool = False,
 ) -> list[dict[str, Any]]:
     width, height = info["width"], info["height"]
     frame_diag = math.hypot(width, height) or 1.0
@@ -806,6 +808,34 @@ def score_windows(
     min_decode_valid_ratio = 0.80
     min_target_quality = 0.52
     min_visual_quality = 0.45
+    candidate_rows: list[dict[str, Any]] = []
+
+    def add_candidate_row(
+        track_id: int,
+        start: float,
+        end: float,
+        score: float,
+        social_label: str,
+        reject_reasons: list[str],
+        metrics: dict[str, Any],
+    ) -> None:
+        if not debug_candidates:
+            return
+        candidate_rows.append(
+            {
+                "video": str(video_path),
+                "track_id": int(track_id),
+                "person_cluster_id": f"C{int(track_id):03d}",
+                "start_sec": round(start, 3),
+                "end_sec": round(end, 3),
+                "duration_sec": round(end - start, 3),
+                "score": round(float(score), 4),
+                "social_behavior": social_label,
+                "status": "accepted" if not reject_reasons else "rejected",
+                "reject_reasons": ";".join(reject_reasons),
+                **metrics,
+            }
+        )
 
     for track_id, track in tracks.items():
         if len(track.detections) < 4 or track.duration < 4:
@@ -853,25 +883,6 @@ def score_windows(
                 or (nearby_unique >= 1 and interaction_norm >= 0.42 and motion_norm >= 0.18)
                 or (nearby_unique >= 2 and interaction_norm >= 0.55)
             )
-            reject_reasons: list[str] = []
-            if decode_valid_ratio < min_decode_valid_ratio:
-                reject_reasons.append("low_decode_valid_ratio")
-            if coverage < 0.50:
-                reject_reasons.append("low_valid_frame_coverage")
-            if target_quality < min_target_quality:
-                reject_reasons.append("low_target_quality")
-            if visual_quality < min_visual_quality:
-                reject_reasons.append("low_visual_quality")
-            if jump_penalty > 0.45:
-                reject_reasons.append("tracking_jump")
-            if not meaningful_social:
-                reject_reasons.append("weak_social_evidence")
-            if reject_reasons:
-                start += step
-                continue
-            primary, secondary, description = dimension_for_window(
-                motion_norm, interaction_norm, stability
-            )
             social_label, social_description, social_tags = social_behavior_for_window(
                 context, motion_norm, stability
             )
@@ -888,9 +899,49 @@ def score_windows(
                 score *= 0.62
             if midrange_unique >= 3 and nearby_unique == 0:
                 score *= 0.70
-            if score < 0.82:
+            candidate_metrics = {
+                "decode_valid_ratio": round(float(decode_valid_ratio), 4),
+                "coverage": round(float(coverage), 4),
+                "visual_quality": round(float(visual_quality), 4),
+                "target_quality": round(float(target_quality), 4),
+                "motion_norm": round(float(motion_norm), 4),
+                "interaction_norm": round(float(interaction_norm), 4),
+                "interaction_evidence": round(float(interaction_evidence), 4),
+                "nearby_unique_children": int(nearby_unique),
+                "midrange_unique_children": int(midrange_unique),
+                "group_size_estimate": int(context["group_size_estimate"]),
+                "approach_events": int(approach_events),
+                "jump_penalty": round(float(jump_penalty), 4),
+                "confidence": round(float(confidence), 4),
+                "clarity": round(float(clarity), 4),
+                "detections": len(dets),
+                "valid_detections": len(valid_dets),
+            }
+            reject_reasons: list[str] = []
+            if decode_valid_ratio < min_decode_valid_ratio:
+                reject_reasons.append("low_decode_valid_ratio")
+            if coverage < 0.50:
+                reject_reasons.append("low_valid_frame_coverage")
+            if target_quality < min_target_quality:
+                reject_reasons.append("low_target_quality")
+            if visual_quality < min_visual_quality:
+                reject_reasons.append("low_visual_quality")
+            if jump_penalty > 0.45:
+                reject_reasons.append("tracking_jump")
+            if not meaningful_social:
+                reject_reasons.append("weak_social_evidence")
+            if reject_reasons:
+                add_candidate_row(track_id, start, end, score, social_label, reject_reasons, candidate_metrics)
                 start += step
                 continue
+            primary, secondary, description = dimension_for_window(
+                motion_norm, interaction_norm, stability
+            )
+            if score < 0.82:
+                add_candidate_row(track_id, start, end, score, social_label, ["score_below_threshold"], candidate_metrics)
+                start += step
+                continue
+            add_candidate_row(track_id, start, end, score, social_label, [], candidate_metrics)
             mid_det = valid_dets[len(valid_dets) // 2]
             safe_name = f"{video_path.stem}_child{track_id:03d}_{int(start*1000):08d}"
             thumbnail_path = output_dir / "thumbnails" / f"{safe_name}.jpg"
@@ -996,8 +1047,8 @@ def score_windows(
             ]
             checkpoint_qualities = []
             for checkpoint_time in checkpoint_times:
-                checkpoint_frame = frame_reader.read(checkpoint_time)
-                checkpoint_qualities.append(frame_quality(checkpoint_frame) if checkpoint_frame is not None else None)
+                _, _, checkpoint_quality = frame_reader.read_valid_near(checkpoint_time)
+                checkpoint_qualities.append(checkpoint_quality)
             if any(quality is None or not quality.decode_valid for quality in checkpoint_qualities):
                 moment["reject_reason"] = "clip_checkpoint_decode_invalid"
                 moment["thumbnail"] = ""
@@ -1037,7 +1088,46 @@ def score_windows(
             moment.pop("_mid_time", None)
             moment.pop("_mid_bbox", None)
     selected = [moment for moment in selected if moment.get("thumbnail")]
+    if debug_candidates:
+        write_candidate_diagnostics(candidate_rows, output_dir / "candidate_diagnostics.csv")
     return selected
+
+
+def write_candidate_diagnostics(rows: list[dict[str, Any]], output_path: Path) -> None:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fields = [
+        "video",
+        "track_id",
+        "person_cluster_id",
+        "start_sec",
+        "end_sec",
+        "duration_sec",
+        "score",
+        "social_behavior",
+        "status",
+        "reject_reasons",
+        "decode_valid_ratio",
+        "coverage",
+        "visual_quality",
+        "target_quality",
+        "motion_norm",
+        "interaction_norm",
+        "interaction_evidence",
+        "nearby_unique_children",
+        "midrange_unique_children",
+        "group_size_estimate",
+        "approach_events",
+        "jump_penalty",
+        "confidence",
+        "clarity",
+        "detections",
+        "valid_detections",
+    ]
+    with output_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({field: row.get(field, "") for field in fields})
 
 
 def track_summary(tracks: dict[int, Track]) -> list[dict[str, Any]]:
@@ -1135,6 +1225,11 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="Optional active windows JSON generated by tools/profile_video_activity.py.",
     )
+    parser.add_argument(
+        "--debug-candidates",
+        action="store_true",
+        help="Write candidate_diagnostics.csv with rejected window scores and reasons.",
+    )
     parser.add_argument("--make-clips", action="store_true", help="Cut original-audio clips.")
     return parser.parse_args()
 
@@ -1188,6 +1283,7 @@ def main() -> None:
             output_dir=output_dir,
             top_n=args.top_n,
             make_clips=args.make_clips,
+            debug_candidates=args.debug_candidates,
         )
         all_moments.extend(moments)
         all_results.append(
